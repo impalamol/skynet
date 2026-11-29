@@ -65,8 +65,18 @@ def ensure_ollama():
 
 
 ROUTER = """You convert the creator's request into Skynet control commands. Reply with JSON only:
-{"commands": ["...", "..."]} in the order they must run, or {"commands": []} if the request is only
-conversation or a question that needs no action. Use ONLY these command forms (fill the <...> parts):
+{"commands": ["...", "..."], "unsupported": ""} with commands in the order they must run.
+Use {"commands": []} if the request is only conversation or a question that needs no action.
+If ANY part of the request cannot be expressed with the commands below, describe that part in
+"unsupported" (never drop it silently, never invent a command). Use ONLY these command forms:
+open downloads | open documents | open desktop | open pictures | open folder <C:\\path>
+sort <downloads|documents|desktop|pictures|C:\\path> by <date modified|name|size|type|date created> [newest first|oldest first]
+list files in <folder> by <date|size|name>
+create folder <name> in <folder>       delete <.ext or file name> in <folder> [older than <N> days]
+move <.ext or file name> from <folder> to <folder>      copy <.ext or file name> from <folder> to <folder>
+rename <old name> to <new name> in <folder>    zip <name> in <folder>    unzip <file.zip> in <folder>
+find <file name> in <folder>      open <file.ext> in <folder>      open <wifi|bluetooth|display|sound|update|storage|battery> settings
+free space | battery | running apps | installed apps | empty recycle bin | close <app>
 open <app or website>            open tradingview <symbol> on <timeframe>     open coindcx <coin>
 open <site> in <chrome|edge|firefox>
 click <button or link text>      type <value> in <field name>                  press enter | press escape | press tab
@@ -91,12 +101,26 @@ Examples:
 "open tradingview for bitcoin on the 4 hour chart and click indicators" -> {"commands": ["open tradingview btc on 4h", "click indicators"]}
 "go to coindcx and click on sell" -> {"commands": ["open coindcx", "click sell"]}
 "put 0.001 in the amount box" -> {"commands": ["type 0.001 in amount"]}
+"go to downloads folder and sort it by date modified" -> {"commands": ["sort downloads by date modified"]}
+"show me my newest downloads" -> {"commands": ["list files in downloads by date"]}
+"open documents and delete old files" -> {"commands": ["open documents"], "unsupported": "deleting old files in Documents"}
+"create a folder called Reports on my desktop" -> {"commands": ["create folder Reports in desktop"]}
+"how much free space is on my C drive" -> {"commands": ["free space"]}
+"delete all the .tmp files in my downloads" -> {"commands": ["delete .tmp in downloads"]}
+"move my pdfs from downloads to documents" -> {"commands": ["move .pdf from downloads to documents"]}
+"format my D drive" -> {"commands": [], "unsupported": "formatting a drive"}
+"what is my ip address" -> {"commands": ["show my dns"]}
+"open excel and make a chart" -> {"commands": ["open excel"], "unsupported": "making a chart inside Excel"}
 "explain what a stop loss is" -> {"commands": []}"""
 
 ACTION_HINT = re.compile(r"\b(open|launch|start|stop|click|press|tap|type|enter|go to|visit|show|check|"
                          r"analy[sz]e|forecast|predict|price|buy|sell|close|scroll|search|google|play|find|"
                          r"read|scan|run|set|switch|navigate|screenshot|refresh|reload|lock|flush|reset|list|"
-                         r"news|paper|chart|watch)\b", re.I)
+                         r"news|paper|chart|watch|sort|move|copy|rename|delete|create|make|install|uninstall|"
+                         r"change|turn|enable|disable|clean|empty|kill|restart|shutdown|download|zip|unzip|"
+                         r"compress|extract|organi[sz]e|backup|free up|mute|unmute|volume|brightness|wifi|bluetooth|"
+                         r"free space|disk|drive|storage|battery|ram|cpu|ip address|installed|running|processes|"
+                         r"folder|file|files|format|apps|programs|memory|using|settings)\b", re.I)
 
 
 class Brain:
@@ -108,22 +132,29 @@ class Brain:
         self.language = "auto"     # "mr" = always answer in Marathi
         self._gpu_layers = 99      # whole model on the GPU; falls back if memory is short
 
-    def route(self, text):
-        """Translate a free-form request into Skynet commands (list of strings). [] = just talk."""
-        if not ACTION_HINT.search(text):
-            return []
+    def _json(self, system, text, max_tokens=200):
         body = {"model": MODEL, "stream": False, "format": "json", "keep_alive": "2h",
-                "options": {"num_ctx": CTX, "temperature": 0, "num_predict": 160},   # same ctx as chat: no model reload
-                "messages": [{"role": "system", "content": ROUTER}, {"role": "user", "content": text}]}
+                "options": {"num_ctx": CTX, "temperature": 0, "num_predict": max_tokens},  # same ctx: no model reload
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
+        req = urllib.request.Request(URL + "/api/chat", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=90) as r:
+            out = json.loads(json.loads(r.read())["message"]["content"])
+        return out if isinstance(out, dict) else {}
+
+    def route(self, text):
+        """Translate a free-form request into Skynet commands.
+        Returns (commands, unsupported): commands = list of strings ([] = just talk), unsupported = the part
+        of the request no command covers ('' when everything is covered)."""
+        if not ACTION_HINT.search(text):
+            return [], ""
         try:
-            req = urllib.request.Request(URL + "/api/chat", data=json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                out = json.loads(json.loads(r.read())["message"]["content"])
-            cmds = out.get("commands", []) if isinstance(out, dict) else []
-            return [str(c).strip() for c in cmds if str(c).strip()][:6]
+            out = self._json(ROUTER, text)
         except Exception:
-            return []
+            return [], ""
+        cmds = [str(c).strip() for c in out.get("commands", []) if str(c).strip()][:6]
+        unsupported = str(out.get("unsupported", "") or "").strip()
+        return cmds, unsupported
 
     def think(self, text, cancelled=lambda: False, page=None, files=None):
         """Generator of (kind, data): ('search', query), ('sources', results), ('delta', text).

@@ -385,7 +385,10 @@ class App:
         self.thinking, self.activity = True, "INTERPRETING"
 
         def interpret():
-            events.put(("routed", (text, self.brain.core.route(text))))
+            cmds, unsupported = self.brain.core.route(text)
+            # Parts no built-in command covers are reported, never improvised: model-written scripts
+            # proved wrong and unsafe in testing (one would have wiped a drive).
+            events.put(("routed", (text, cmds, unsupported, "", "")))
         threading.Thread(target=interpret, daemon=True).start()
 
     def start_action(self, action):
@@ -401,6 +404,9 @@ class App:
         """Run the next queued command. Each is parsed only now, so a 'click' sees the page opened before it."""
         while self.action_queue:
             cmd = self.action_queue.pop(0)
+            if isinstance(cmd, powers.Action):                              # a prepared script step
+                self.start_action(cmd)
+                return
             if re.fullmatch(r"new chat|show chats", cmd.strip(), re.I):     # app-level commands
                 self.new_chat() if cmd.lower().startswith("new") else setattr(self, "sidebar", True)
                 continue
@@ -660,11 +666,16 @@ class App:
                         self.voice.say(f"Trade alert. {data['side'].lower()} setup on "
                                        f"{data['market'].split(' ')[0]}. Details on screen.")
             elif kind == "routed":
-                original, cmds = data
+                original, cmds, unsupported, _, _ = data
                 self.action_queue = list(cmds)
-                if cmds:
+                if self.action_queue:
                     self.add("SKYNET", "[PLAN] " + " -> ".join(cmds))
+                    if unsupported:
+                        self.say(f"Not yet in my abilities: {unsupported}. Doing the rest.")
                     self.next_action()
+                elif unsupported:
+                    self.thinking, self.activity = False, ""
+                    self.say(f"Not yet in my abilities: {unsupported}. Tell my creator's engineer to add it.")
                 else:
                     self.thinking, self.activity = False, ""
                     self.converse(original)

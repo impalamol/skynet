@@ -14,3 +14,4 @@ pypdf>=4               # reading attached PDF files
 playwright>=1.45
 # OpenCV 5 no longer bundles the face-detection cascade files, so stay on 4.x
 opencv-python>=4.8,<5
+send2trash>=1.8         # deletions go to the Recycle Bin

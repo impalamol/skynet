@@ -201,6 +201,157 @@ def _news_orders(low):
     return None
 
 
+KNOWN_FOLDERS = {"downloads": "shell:Downloads", "documents": "shell:Personal", "desktop": "shell:Desktop",
+                 "pictures": "shell:My Pictures", "photos": "shell:My Pictures", "music": "shell:My Music",
+                 "videos": "shell:My Video", "home": "shell:Profile"}
+SORT_PROPS = {"date modified": "System.DateModified", "modified": "System.DateModified", "date": "System.DateModified",
+              "modified date": "System.DateModified", "last modified": "System.DateModified",
+              "date created": "System.DateCreated", "created": "System.DateCreated",
+              "name": "System.ItemNameDisplay", "size": "System.Size", "type": "System.ItemTypeText"}
+FOLDER_RX = r"(downloads|documents|desktop|pictures|photos|music|videos|home|[a-z]:\\[^,]*?)"
+
+
+def _folder_spec(name):
+    return KNOWN_FOLDERS.get(name.lower().strip(), name.strip().strip('"'))
+
+
+def _explorer(spec, prop=None, descending=True):
+    """Open a folder in File Explorer and, optionally, sort that window through Explorer's own interface."""
+    sort = f"prop:{'-' if descending else ''}{prop};" if prop else ""
+    script = f"""
+$shell = New-Object -ComObject Shell.Application
+$ns = $shell.NameSpace('{spec}')
+if (-not $ns) {{ 'Folder not found: {spec}'; exit }}
+$path = $ns.Self.Path
+function Find-Win {{ foreach ($w in $shell.Windows()) {{ try {{ if ($w.Document.Folder.Self.Path -eq $path) {{ return $w }} }} catch {{}} }} }}
+$win = Find-Win
+if (-not $win) {{ Start-Process explorer.exe $path; for ($i = 0; $i -lt 20 -and -not $win; $i++) {{ Start-Sleep -Milliseconds 300; $win = Find-Win }} }}
+if (-not $win) {{ "Opened $path"; exit }}
+if ('{sort}') {{ $win.Document.SortColumns = '{sort}' }}
+"Opened $path" + $(if ('{sort}') {{ " | sorted" }} else {{ "" }})
+"""
+
+    def run():
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True,
+                           timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        out = (r.stdout or r.stderr).strip()
+        if out.startswith("Folder not found"):
+            return out
+        how = ""
+        if prop:
+            col = {v: k for k, v in reversed(list(SORT_PROPS.items()))}[prop]
+            order = {"System.ItemNameDisplay": ("Z to A", "A to Z"), "System.ItemTypeText": ("Z to A", "A to Z"),
+                     "System.Size": ("largest first", "smallest first")}.get(prop, ("newest first", "oldest first"))
+            how = f", sorted by {col} ({order[0] if descending else order[1]})"
+        return out.split(" | ")[0] + how + "."
+    return run
+
+
+def _folder_orders(t, low):
+    m = re.fullmatch(rf"sort(?: the| my)? {FOLDER_RX}(?: folder)? by (date modified|modified date|last modified|"
+                     rf"date created|modified|created|date|name|size|type)(?:,? (newest|latest|recent|oldest|largest|"
+                     rf"biggest|smallest|ascending|descending|a to z|z to a)(?: first| order)?)?", t, flags=re.I)
+    if m:
+        prop = SORT_PROPS[m.group(2).lower()]
+        word = (m.group(3) or "").lower()
+        if word:
+            descending = word in ("newest", "latest", "recent", "largest", "biggest", "descending", "z to a")
+        else:
+            descending = prop in ("System.DateModified", "System.DateCreated", "System.Size")
+        return Action(f"Opening {m.group(1)} and sorting by {m.group(2)}.", _explorer(_folder_spec(m.group(1)), prop, descending))
+    m = re.fullmatch(rf"(?:open|go to|show|goto)(?: the| my)? {FOLDER_RX}(?: folder)?", t, flags=re.I) or \
+        re.fullmatch(r"(?:open|go to|show)(?: the)? folder ([a-z]:\\.+)", t, flags=re.I)
+    if m:
+        return Action(f"Opening {m.group(1)}.", _explorer(_folder_spec(m.group(1))))
+    return None
+
+
+LOC = r"(?:\s+(?:in|on|from|inside)(?: the| my)?\s+(.+?))?"
+
+
+def _computer_orders(t, low):
+    """Everyday file and system jobs (computer.py). Destructive ones list the exact files and need Y."""
+    import computer as pc
+
+    def run(fn, *args):
+        def go():
+            try:
+                return fn(*args)
+            except Exception as e:
+                return f"Failed: {str(e)[:160]}"
+        return go
+
+    m = re.fullmatch(r"(?:create|make|new)(?: a)?(?: new)? folder (?:called |named )?[\"']?(.+?)[\"']?"
+                     r"(?:\s+(?:in|on|inside)(?: the| my)?\s+(.+?))?(?: folder)?", t, flags=re.I)
+    if m:
+        where = m.group(2) or "desktop"
+        return Action(f"Creating folder {m.group(1)} in {where}.", run(pc.create_folder, m.group(1), where))
+
+    m = re.fullmatch(r"(?:delete|remove|trash|clean(?: up)?)(?: all)?(?: the)? (.+?)(?: files?)?"
+                     r"\s+(?:in|from|inside)(?: the| my)?\s+(.+?)(?: folder)?(?: older than (\d+) days?)?", t, flags=re.I)
+    if m:
+        folder = pc.resolve(m.group(2))
+        if not folder:
+            return Action(f"Folder not found: {m.group(2)}.", lambda: "Nothing deleted.")
+        files = pc.matches(folder, m.group(1), int(m.group(3)) if m.group(3) else None)
+        if not files:
+            return Action(f"No files matching '{m.group(1)}' in {folder}.", lambda: "Nothing deleted.")
+        return Action(f"Send to the Recycle Bin from {folder}: {pc.preview(files)}", run(pc.recycle, files), confirm=True)
+
+    m = re.fullmatch(r"(move|copy) (?:all )?(?:the )?(.+?)(?: files?)? from(?: the| my)? (.+?) to(?: the| my)? (.+?)(?: folder)?",
+                     t, flags=re.I)
+    if m:
+        folder = pc.resolve(m.group(3))
+        if not folder:
+            return Action(f"Folder not found: {m.group(3)}.", lambda: "Nothing changed.")
+        files = pc.matches(folder, m.group(2))
+        if not files:
+            return Action(f"No files matching '{m.group(2)}' in {folder}.", lambda: "Nothing changed.")
+        move = m.group(1).lower() == "move"
+        return Action(f"{'Move' if move else 'Copy'} to {m.group(4)}: {pc.preview(files)}",
+                      run(pc.move_or_copy, files, m.group(4), move), confirm=True)
+
+    m = re.fullmatch(r"rename [\"']?(.+?)[\"']? to [\"']?(.+?)[\"']?" + LOC, t, flags=re.I)
+    if m:
+        where = m.group(3) or "desktop"
+        return Action(f"Rename {m.group(1)} to {m.group(2)} in {where}.", run(pc.rename, where, m.group(1), m.group(2)),
+                      confirm=True)
+
+    m = re.fullmatch(r"(zip|compress|unzip|extract) [\"']?(.+?)[\"']?" + LOC, t, flags=re.I)
+    if m:
+        where = m.group(3) or "downloads"
+        if m.group(1).lower() in ("zip", "compress"):
+            return Action(f"Zipping {m.group(2)}.", run(pc.zip_item, m.group(2), where))
+        return Action(f"Extracting {m.group(2)}.", run(pc.unzip, m.group(2), where))
+
+    m = re.fullmatch(r"(?:find|search(?: for)?|locate) (?:the )?(?:file |files )?[\"']?(.+?)[\"']?" + LOC, t, flags=re.I)
+    if m and not re.search(r"on youtube|on google|\bweb\b", low):
+        return Action(f"Searching for {m.group(1)}.", run(pc.find, m.group(1), m.group(2) or "home"))
+
+    m = re.fullmatch(r"open (?:the )?(?:file )?[\"']?(.+?\.\w{2,5})[\"']?" + LOC, t, flags=re.I)
+    if m:
+        return Action(f"Opening {m.group(1)}.", run(pc.open_file, m.group(1), m.group(2) or "downloads"))
+
+    m = re.fullmatch(r"(?:open )?(.+?) settings|(?:open )?settings (?:for )?(.+)", low)
+    if m and (m.group(1) or m.group(2) or "").strip() in pc.SETTINGS:
+        page = (m.group(1) or m.group(2)).strip()
+        return Action(f"Opening {page} settings.", run(pc.open_settings, page))
+
+    if re.fullmatch(r"(?:how much |show |check )?(?:free |disk |drive |storage )+(?:space|usage)(?: left| on (?:my )?(?:pc|computer|c drive|drives?))?|"
+                    r"how much (?:free )?space(?: is)?(?: left)?(?: on (?:my )?(?:pc|computer|[a-z] drive|drives?))?", low):
+        return Action("Reading drives.", run(pc.disk_space))
+    if re.fullmatch(r"(?:show |check |how is |what is )?(?:my |the )?battery(?: level| status| percentage)?", low):
+        return Action("Reading battery.", run(pc.battery))
+    if re.fullmatch(r"(?:show |list |what are )?(?:the )?(?:running apps|running programs|top processes|processes|"
+                    r"what is using (?:my )?(?:memory|ram))", low):
+        return Action("Reading running apps.", run(pc.top_processes))
+    if re.fullmatch(r"(?:show |list )?(?:my |the |all )?installed (?:apps|programs|software)", low):
+        return Action("Reading installed programs.", run(pc.installed_apps))
+    if re.fullmatch(r"empty (?:the )?recycle bin|clear (?:the )?recycle bin", low):
+        return Action("Permanently empty the Recycle Bin (cannot be undone).", run(pc.empty_recycle_bin), confirm=True)
+    return None
+
+
 def _emergency_orders(t, low):
     import emergency
     m = re.fullmatch(r"set (?:my )?emergency contact(?: to)? ([a-z][a-z .'-]*?)\s+(\+?[\d\s-]{10,})", t, flags=re.I)
@@ -364,21 +515,38 @@ def _status():
     return " ".join(parts)
 
 
-def _list(path):
+def _list(path, by="name"):
+    """List a folder in the transcript. by = name, date (newest first) or size (largest first)."""
     def run():
-        p = os.path.expandvars(os.path.expanduser(path.strip('"')))
+        p = os.path.expandvars(os.path.expanduser(path.strip().strip('"')))
         special = {"desktop": "~/Desktop", "downloads": "~/Downloads", "documents": "~/Documents",
                    "pictures": "~/Pictures", "music": "~/Music", "videos": "~/Videos"}
         if p.lower() in special:
             p = os.path.expanduser(special[p.lower()])
         if not os.path.isdir(p):
             return f"Directory not found: {p}."
-        items = sorted(os.listdir(p))
-        dirs = [i for i in items if os.path.isdir(os.path.join(p, i))]
-        files = [i for i in items if i not in dirs]
-        head = f"{p}: {len(dirs)} folders, {len(files)} files."
-        shown = [d + "\\" for d in dirs[:15]] + files[:25]
-        return head + "\n" + "\n".join(shown) + ("\n..." if len(items) > 40 else "")
+        entries = []
+        for name in os.listdir(p):
+            full = os.path.join(p, name)
+            try:
+                st = os.stat(full)
+                entries.append((name, os.path.isdir(full), st.st_mtime, st.st_size))
+            except OSError:
+                continue
+        if by == "date":
+            entries.sort(key=lambda e: e[2], reverse=True)
+        elif by == "size":
+            entries.sort(key=lambda e: e[3], reverse=True)
+        else:
+            entries.sort(key=lambda e: (not e[1], e[0].lower()))
+        dirs = sum(1 for e in entries if e[1])
+        order = {"date": "newest first", "size": "largest first"}.get(by, "by name")
+        lines = [f"{p}: {dirs} folders, {len(entries) - dirs} files ({order})."]
+        for name, is_dir, mtime, size in entries[:30]:
+            when = datetime.datetime.fromtimestamp(mtime).strftime("%d %b %Y %H:%M")
+            sz = "" if is_dir else (f"{size / 2**20:.1f} MB" if size >= 2**20 else f"{size / 1024:.0f} KB")
+            lines.append(f"{when}  {sz:>9}  {name}{chr(92) if is_dir else ''}")
+        return "\n".join(lines) + ("\n..." if len(entries) > 30 else "")
     return run
 
 
@@ -523,7 +691,8 @@ def parse(text):
         now = datetime.datetime.now()
         return Action("Querying clock.", lambda: now.strftime("Time %I:%M %p. Date %A, %d %B %Y."))
 
-    action = _emergency_orders(t, low) or _system_orders(t, low) or _market_orders(low) or \
+    action = _folder_orders(t, low) or _emergency_orders(t, low) or _system_orders(t, low) or \
+        _computer_orders(t, low) or _market_orders(low) or \
         _browser_orders(t, low)
     if action:
         return action
@@ -589,9 +758,12 @@ def parse(text):
             return None
         return Action(f"Launching {name}.", _open(name))
 
-    m = re.fullmatch(r"(?:list|show)\s+(?:the\s+)?(?:files|folders|contents)\s+(?:in|of)\s+(.+)", t, flags=re.I)
+    m = re.fullmatch(r"(?:list|show)\s+(?:the\s+|my\s+)?(?:latest\s+|newest\s+|recent\s+)?(?:files|folders|contents)"
+                     r"\s+(?:in|of)\s+(.+?)(?:\s+(?:by|sorted by)\s+(date|date modified|newest|size|name))?", t, flags=re.I)
     if m:
-        return Action("Scanning directory.", _list(m.group(1)))
+        by = {"date": "date", "date modified": "date", "newest": "date", "size": "size"}.get((m.group(2) or "").lower(),
+             "date" if re.search(r"latest|newest|recent", low) else "name")
+        return Action("Scanning directory.", _list(m.group(1), by))
 
     if re.fullmatch(r"lock (?:the |my )?(?:pc|computer|screen|system)", low):
         def lock_pc():
