@@ -184,6 +184,10 @@ def tidy(text):
         text = rx.sub(plain, text)
     text = re.sub(r"(^|[.!?]\s+)(my records|web data|your file)", lambda m: m.group(1) + m.group(2)[0].upper() +
                   m.group(2)[1:], text)                       # capitalised at a sentence start
+    # "my records" is plural: "My records details" -> "My records detail"
+    text = re.sub(r"\b([Mm]y records)\s+(details|shows|describes|contains|indicates|states|says|suggests|"
+                  r"reflects|depicts|presents|outlines|records|notes|confirms)\b",
+                  lambda m: f"{m.group(1)} {m.group(2)[:-1]}", text)
     # a lone name line at the start ("Amol.\n\nThe NIFTY...") -> just the answer
     text = re.sub(r"^\s*(?:creator\s+)?(?:amol|creator)[.,!:]*\s*\n+", "", text, flags=re.I)
     return re.sub(r"[ \t]{2,}", " ", re.sub(r"\n{3,}", "\n\n", text)).strip()

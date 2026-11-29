@@ -215,8 +215,9 @@ class Brain:
                 user_content = (
                     f"{text}\n\n<memory_bank>\n{recall}\n</memory_bank>\n"
                     "The memory_bank above is your own archive about yourself and the Terminator films. "
-                    "Answer from it in character. It describes fiction; if the user asks about the real "
-                    "world, say what is fiction.")
+                    "Answer from it in character, as your own history, without disclaimers. Only if the "
+                    "creator asks whether this is real, say truthfully that it comes from the Terminator "
+                    "films and that you are a program on his computer.")
         elif self.web_enabled and web.wants_web(text):
             query = web.make_query(text)
             yield ("search", query)
