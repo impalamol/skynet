@@ -381,6 +381,12 @@ class App:
         if action:
             self.start_action(action)
             return
+        steps = powers.split_compound(text)     # "open downloads & sort by names": split in code, instantly
+        if steps:
+            self.add("SKYNET", "[PLAN] " + " -> ".join(steps))
+            self.action_queue = steps
+            self.next_action()
+            return
         # not an exact command: let the brain translate it into actions first; talk only if none fit
         self.thinking, self.activity = True, "INTERPRETING"
 
@@ -667,6 +673,12 @@ class App:
                                        f"{data['market'].split(' ')[0]}. Details on screen.")
             elif kind == "routed":
                 original, cmds, unsupported, _, _ = data
+                if isinstance(unsupported, (list, tuple)):     # the model sometimes returns a list
+                    unsupported = ", ".join(str(u) for u in unsupported)
+                unsupported = str(unsupported).strip(" []'\"")
+                # never report as impossible something a command actually covers
+                if unsupported and powers.parse(unsupported):
+                    cmds, unsupported = list(cmds) + [unsupported], ""
                 self.action_queue = list(cmds)
                 if self.action_queue:
                     self.add("SKYNET", "[PLAN] " + " -> ".join(cmds))

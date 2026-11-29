@@ -228,6 +228,13 @@ $win = Find-Win
 if (-not $win) {{ Start-Process explorer.exe $path; for ($i = 0; $i -lt 20 -and -not $win; $i++) {{ Start-Sleep -Milliseconds 300; $win = Find-Win }} }}
 if (-not $win) {{ "Opened $path"; exit }}
 if ('{sort}') {{ $win.Document.SortColumns = '{sort}' }}
+# an already-open window may be behind others or minimized: restore it and bring it to the front
+# (minimize then restore: Windows treats the restore as an activation; no simulated keys or clicks)
+Add-Type -Namespace Sky -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);'
+$h = [IntPtr]$win.HWND
+[Sky.Win]::ShowWindow($h, 6) | Out-Null
+[Sky.Win]::ShowWindow($h, 9) | Out-Null
+[Sky.Win]::SetForegroundWindow($h) | Out-Null
 "Opened $path" + $(if ('{sort}') {{ " | sorted" }} else {{ "" }})
 """
 
@@ -248,11 +255,12 @@ if ('{sort}') {{ $win.Document.SortColumns = '{sort}' }}
 
 
 def _folder_orders(t, low):
-    m = re.fullmatch(rf"sort(?: the| my)? {FOLDER_RX}(?: folder)? by (date modified|modified date|last modified|"
-                     rf"date created|modified|created|date|name|size|type)(?:,? (newest|latest|recent|oldest|largest|"
+    m = re.fullmatch(rf"sort(?: the| my)? {FOLDER_RX}(?: folder)?(?: by| on)?(?: the)? (date modified|modified date|last modified|"
+                     rf"date created|modified|created|dates?|names?|sizes?|types?)(?:,? (newest|latest|recent|oldest|largest|"
                      rf"biggest|smallest|ascending|descending|a to z|z to a)(?: first| order)?)?", t, flags=re.I)
     if m:
-        prop = SORT_PROPS[m.group(2).lower()]
+        key = m.group(2).lower()
+        prop = SORT_PROPS[key if key in SORT_PROPS else key.rstrip("s")]
         word = (m.group(3) or "").lower()
         if word:
             descending = word in ("newest", "latest", "recent", "largest", "biggest", "descending", "z to a")
@@ -350,6 +358,32 @@ def _computer_orders(t, low):
     if re.fullmatch(r"empty (?:the )?recycle bin|clear (?:the )?recycle bin", low):
         return Action("Permanently empty the Recycle Bin (cannot be undone).", run(pc.empty_recycle_bin), confirm=True)
     return None
+
+
+def split_compound(text):
+    """'open downloads folder & sort by names' -> ['open downloads', 'sort downloads by names'].
+    Splits on and / & / then / commas, carries the folder named earlier into steps that omit it,
+    and returns the commands only if EVERY step is a known command (else None: the AI interpreter decides)."""
+    pieces = [p.strip(" .") for p in re.split(r"\s*(?:,|&|\band then\b|\bthen\b|\band\b)\s*", text.strip()) if p.strip(" .")]
+    if len(pieces) < 2:
+        return None
+    cmds, folder = [], None
+    for p in pieces:
+        f = re.search(rf"\b{FOLDER_RX}\b", p, flags=re.I)
+        if f:
+            folder = f.group(1)
+        has_folder = re.search(rf"\b{FOLDER_RX}\b", p, flags=re.I)
+        if folder and not has_folder:
+            if re.fullmatch(r"(?:and |then )?sort(?: it| them| this| that| the files| files)?(?: by| on)? .+", p, flags=re.I):
+                p = re.sub(r"^(?:and |then )?sort(?: it| them| this| that| the files| files)?\s*", f"sort {folder} ", p, flags=re.I)
+            elif re.match(r"(?:delete|remove|trash|clean|find|search|locate|zip|compress|unzip|extract|rename|"
+                          r"create|make|new|list|show)\b", p, flags=re.I):
+                p = re.sub(r"\s+(?:there|here|in it|inside it)$", "", p, flags=re.I) + f" in {folder}"   # "... there" -> in <folder>
+                p = re.sub(r"^(?:list|show)(?: me)?(?: the| all)?(?: files)?\s+in\b", "list files in", p, flags=re.I)
+        if not parse(p):
+            return None
+        cmds.append(p)
+    return cmds
 
 
 def _emergency_orders(t, low):

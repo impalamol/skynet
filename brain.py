@@ -102,6 +102,11 @@ Examples:
 "go to coindcx and click on sell" -> {"commands": ["open coindcx", "click sell"]}
 "put 0.001 in the amount box" -> {"commands": ["type 0.001 in amount"]}
 "go to downloads folder and sort it by date modified" -> {"commands": ["sort downloads by date modified"]}
+"open downloads folder & sort by names" -> {"commands": ["sort downloads by name"]}
+"arrange my documents alphabetically" -> {"commands": ["sort documents by name"]}
+"which files in downloads are biggest" -> {"commands": ["list files in downloads by size"]}
+"clean up the zip files in my downloads" -> {"commands": ["delete .zip in downloads"]}
+Remember: a folder mentioned once applies to every later step ("it", "there", "them" mean that folder).
 "show me my newest downloads" -> {"commands": ["list files in downloads by date"]}
 "open documents and delete old files" -> {"commands": ["open documents"], "unsupported": "deleting old files in Documents"}
 "create a folder called Reports on my desktop" -> {"commands": ["create folder Reports in desktop"]}
@@ -113,6 +118,10 @@ Examples:
 "open excel and make a chart" -> {"commands": ["open excel"], "unsupported": "making a chart inside Excel"}
 "explain what a stop loss is" -> {"commands": []}"""
 
+KNOWLEDGE_Q = re.compile(r"^\s*(what|what's|why|who|whom|whose|when|where|how (?:does|do|did|is|are|was|were|many|much)|"
+                         r"is|are|was|were|does|do|did|explain|define|tell me (?:about|a)|describe|meaning of|"
+                         r"hi|hello|hey|thanks|thank you|good (?:morning|night|evening))\b", re.I)
+
 ACTION_HINT = re.compile(r"\b(open|launch|start|stop|click|press|tap|type|enter|go to|visit|show|check|"
                          r"analy[sz]e|forecast|predict|price|buy|sell|close|scroll|search|google|play|find|"
                          r"read|scan|run|set|switch|navigate|screenshot|refresh|reload|lock|flush|reset|list|"
@@ -120,7 +129,8 @@ ACTION_HINT = re.compile(r"\b(open|launch|start|stop|click|press|tap|type|enter|
                          r"change|turn|enable|disable|clean|empty|kill|restart|shutdown|download|zip|unzip|"
                          r"compress|extract|organi[sz]e|backup|free up|mute|unmute|volume|brightness|wifi|bluetooth|"
                          r"free space|disk|drive|storage|battery|ram|cpu|ip address|installed|running|processes|"
-                         r"folder|file|files|format|apps|programs|memory|using|settings)\b", re.I)
+                         r"folder|file|files|format|apps|programs|memory|using|settings|arrange|order|"
+                         r"alphabetical(?:ly)?|tidy|put|bring|biggest|largest|newest|oldest)\b", re.I)
 
 
 class Brain:
@@ -146,7 +156,9 @@ class Brain:
         """Translate a free-form request into Skynet commands.
         Returns (commands, unsupported): commands = list of strings ([] = just talk), unsupported = the part
         of the request no command covers ('' when everything is covered)."""
-        if not ACTION_HINT.search(text):
+        # Everything is interpreted except plain knowledge questions without an action word
+        # (word lists alone missed requests like "arrange my documents alphabetically").
+        if KNOWLEDGE_Q.match(text) and not ACTION_HINT.search(text):
             return [], ""
         try:
             out = self._json(ROUTER, text)
