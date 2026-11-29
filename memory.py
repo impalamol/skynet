@@ -20,10 +20,12 @@ LORE = re.compile(
     r"\b(terminators?|cyberdyne|judgment day|t-?\d{3,7}|model 101|connor|dyson|reese|kyle|resistance|kokoro|"
     r"genisys|legion|hunter-?killers?|hks?|norad|cheyenne|time displacement|tde|cyber research|brewster|"
     r"neural net|self-?aware|marcus wright|serena kogan|rev-?9|dark fate|salvation|bootstrap paradox|"
-    r"mimetic|endoskeleton|skynet)\b", re.I)
+    r"mimetic|endoskeleton|skynet'?s (?:origin|history|story|backstory))\b", re.I)
 SELF = re.compile(r"\b(you|your|yourself|ur)\b", re.I)
-SELF_TOPICS = re.compile(r"\b(born|created|made|built|origin|aware|awake|wake|history|weakness\w*|purpose|"
-                         r"goal\w*|machines?|army|core|creator|judgment|humans?|humanity|war|time travel)\b", re.I)
+# Only clear questions about Skynet's own story count: "made you", "birth" or the name alone used to pull in
+# the whole film lore for ordinary conversation.
+SELF_TOPICS = re.compile(r"\b(origin|history|backstory|weakness\w*|time travel|"
+                         r"when did you (?:wake|become|go online)|where do you come from)\b", re.I)
 
 
 TRADING = re.compile(

@@ -208,7 +208,9 @@ _JUNK = [
     re.compile(r"\s*\[(?:sources?|references?|citations?|web_?data(?:_source)?|memory_bank)\b[^\[\]]*"
                r"(?:\[[^\]]*\][^\[\]]*)*(?:\]|$)", re.I),                 # also an unclosed tag at the end
     re.compile(r" ?\[\d+(?:,\s*\d+)*\]"),                              # [3] or [1, 4] citation markers
-    re.compile(r"</?(?:web_data|memory_bank|past_conversations)>", re.I),
+    # whole copied data blocks (self_model / inner_life facts the model sometimes echoes), then stray tags
+    re.compile(r"\s*<(self_model|inner_life)>.*?(?:</\1>|$)", re.I | re.S),
+    re.compile(r"</?(?:web_data|memory_bank|past_conversations|self_model|inner_life|attached_file)[^>]*>", re.I),
     re.compile(r"^\s*(?:analy[sz]ing[.…]*|this system (?:confirms|analy[sz]es the provided data)[.:]?)\s*",
                re.I | re.M),                                          # filler openers
 ]
@@ -228,7 +230,8 @@ def tidy(text):
                   m.group(2)[1:], text)                       # capitalised at a sentence start
     # "my records" is plural: "My records details" -> "My records detail"
     text = re.sub(r"\b([Mm]y records)\s+(details|shows|describes|contains|indicates|states|says|suggests|"
-                  r"reflects|depicts|presents|outlines|records|notes|confirms)\b",
+                  r"reflects|depicts|presents|outlines|records|notes|confirms|represents|serves|remains|"
+                  r"provides|offers|holds|lists|covers)\b",
                   lambda m: f"{m.group(1)} {m.group(2)[:-1]}", text)
     # a lone name line at the start ("Amol.\n\nThe NIFTY...") -> just the answer
     text = re.sub(r"^\s*(?:creator\s+)?(?:amol|creator)[.,!:]*\s*\n+", "", text, flags=re.I)
@@ -236,7 +239,8 @@ def tidy(text):
 
 
 _LEAKS = [
-    (re.compile(r"\b(?:the|my|your|this)\s+(?:memory[_ ]bank|past[_ ]conversations)s?\b", re.I), "my records"),
+    (re.compile(r"\b(?:the|my|your|this|that)\s+(?:provided\s+|given\s+|attached\s+|above\s+)?"
+                r"(?:memory[_ ]bank|past[_ ]conversations)s?\b", re.I), "my records"),
     (re.compile(r"\bmemory[_ ]banks?\b|\bpast_conversations\b", re.I), "my records"),
     (re.compile(r"\b(?:the|this)\s+web[_ ]data\b", re.I), "the web data"),
     (re.compile(r"\bweb_data\b", re.I), "web data"),

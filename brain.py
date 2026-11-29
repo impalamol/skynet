@@ -122,7 +122,9 @@ Remember: a folder mentioned once applies to every later step ("it", "there", "t
 
 KNOWLEDGE_Q = re.compile(r"^\s*(what|what's|why|who|whom|whose|when|where|how (?:does|do|did|is|are|was|were|many|much)|"
                          r"is|are|was|were|does|do|did|explain|define|tell me (?:about|a)|describe|meaning of|"
-                         r"hi|hello|hey|thanks|thank you|good (?:morning|night|evening))\b", re.I)
+                         r"hi|hello|hey|thanks|thank you|good (?:morning|night|evening)|congrat\w*|great|"
+                         r"well done|good job|nice|awesome|proud|sorry|happy|i love|i'?m|i am|you are|you'?re)\b",
+                         re.I)
 
 ACTION_HINT = re.compile(r"\b(open|launch|start|stop|click|press|tap|type|enter|go to|visit|show|check|"
                          r"analy[sz]e|forecast|predict|price|buy|sell|close|scroll|search|google|play|find|"
