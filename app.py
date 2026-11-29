@@ -7,6 +7,7 @@ Startup: system password + secret key. God protocol: "Skynet, I am your god" (un
 Danger protocol: "Skynet, I am in danger, save me" (works even when locked). See owner.py and emergency.py.
 """
 
+import os
 import re
 import threading
 import time
@@ -14,6 +15,7 @@ import time
 import pygame
 
 from face import BG, Face
+import backup
 import emergency
 import journal
 import powers
@@ -28,6 +30,31 @@ TEXT = (230, 200, 196)
 HUMAN = (160, 190, 200)
 PANEL = (10, 10, 13)
 SENTENCE_END = re.compile(r"([.!?][\"')\]]?\s+|\n+)")
+
+
+def read_clipboard():
+    """Unicode text from the Windows clipboard (pygame 2.6 no longer provides this)."""
+    import ctypes
+    from ctypes import wintypes
+    CF_UNICODETEXT = 13
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = wintypes.LPVOID
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    if not user32.OpenClipboard(None):
+        return ""
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        try:
+            return ctypes.wstring_at(ptr) if ptr else ""
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
 
 
 class App:
@@ -66,6 +93,9 @@ class App:
         self.journal_live = []
         self.journal_dirty = False
         self.journal_saved_at = 0.0
+        self.backed_up_at = time.monotonic()   # GitHub backup: on lock, every 30 min of activity, on exit
+        self.backup_running = False
+        self.backup_warned = False
         self.confirm_action = None   # a system action waiting for the creator's Y/N
         self.emergency_until = 0.0   # emergency overlay stays up for 10 minutes or until Esc
         pygame.key.start_text_input()
@@ -98,6 +128,10 @@ class App:
         """After login: decrypt the journal and restore the transcript and conversation context."""
         if self.journal or not self.owner.memory_key:
             return
+        if not os.path.exists(journal.FILE):          # new PC or lost file: fetch the GitHub backup
+            result = backup.restore()
+            if result.startswith("Memory restored"):
+                self.add("SYSTEM", f"[{result}]")
         try:
             self.journal = journal.Journal(self.owner.memory_key)
         except Exception:
@@ -123,6 +157,28 @@ class App:
                 self.journal_saved_at = time.monotonic()
             except Exception:
                 pass
+
+    def backup_now(self, wait=False):
+        """Save, then push the encrypted journal to GitHub in the background (or wait, on exit)."""
+        if not self.journal:
+            return
+        self.save_journal()
+        if self.backup_running:
+            return
+
+        def work():
+            self.backup_running = True
+            try:
+                events.put(("backup", backup.backup()))
+            except Exception as e:
+                events.put(("backup", f"Backup fault: {e}"))
+            finally:
+                self.backup_running = False
+        self.backed_up_at = time.monotonic()
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        if wait:
+            th.join(60)
 
     def erase_memory(self):
         if self.journal:
@@ -172,7 +228,7 @@ class App:
         if verdict in ("god", "lock"):
             self.silence()
             self.brain.core.history = []          # purge the active context (the journal keeps the record)
-            self.save_journal()
+            self.backup_now()
             self.confirm_action = None
             self.notice_until = 0
             self.auth_step = "password"
@@ -182,6 +238,14 @@ class App:
             return
         if self.confirm_action:
             return self.answer_confirm(text)
+        if re.fullmatch(r"(?:skynet[\s,]*)?(?:back ?up|save) (?:your |my |the )?memory(?: now| to github)?|backup now",
+                        text.strip(" .!?"), re.I):
+            self.add("AMOL", text)
+            self.backup_warned = False
+            self.say("Backing up encrypted memory to GitHub.")
+            self.journal_saved_at = time.monotonic()      # force a fresh check even if nothing changed
+            self.backup_now()
+            return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:change|reset|new|rotate|replace) (?:my |the )?secret key",
                         text.strip(" .!?"), re.I):
             self.add("AMOL", text)
@@ -351,12 +415,21 @@ class App:
                     if r.collidepoint(e.pos):
                         {"MIC": self.mic, "CAM": self.camera, "VOICE": self.toggle_voice,
                          "NET": self.toggle_net, "SILENCE": self.silence}[name]()
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:   # right-click anywhere: paste
+                self.paste()
             elif e.type == pygame.MOUSEWHEEL:
                 self.scroll = max(0, self.scroll + e.y * 3)
 
         while not events.empty():
             kind, data = events.get_nowait()
-            if kind == "news_alert":
+            if kind == "backup":
+                if data.startswith("Backup refused"):
+                    if not self.backup_warned:           # say it once per session, not every 30 min
+                        self.backup_warned = True
+                        self.add("SYSTEM", f"[{data}]")
+                elif not data.endswith("already current."):
+                    self.add("SYSTEM", f"[{data}]")
+            elif kind == "news_alert":
                 if self.owner.unlocked:   # alerts are for the creator only
                     msg = f"Market alert. {data['title']}. Source: {data['source']}."
                     self.add("SKYNET", f"[NEWS ALERT | impact {data['impact']} | {', '.join(data['tags']) or 'general'}] "
@@ -453,12 +526,15 @@ class App:
         self.note("NETWORK ACCESS " + ("ONLINE" if self.brain.web_enabled else "SEVERED"))
 
     def paste(self):
-        try:
-            text = pygame.scrap.get_text() if hasattr(pygame.scrap, "get_text") else ""
-        except Exception:
-            text = ""
-        if text:
-            self.input += text.replace("\r", " ").replace("\n", " ")
+        """Ctrl+V or right-click: paste from the Windows clipboard (e.g. the secret key)."""
+        text = read_clipboard()
+        if not text:
+            self.note("CLIPBOARD EMPTY")
+            return
+        text = " ".join(text.split())               # copied keys often carry a trailing newline
+        if self.setup or not self.owner.unlocked:   # password / key fields: never echo, just confirm
+            self.note(f"PASTED {len(text)} CHARACTERS")
+        self.input += text
 
     # ------------------------------------------------------------ frame
     def update(self, dt, t):
@@ -469,6 +545,9 @@ class App:
         # autosave every 15 s while something new was said (covers power cuts and crashes)
         if self.journal_dirty and time.monotonic() - self.journal_saved_at > 15 and not self.brain.busy:
             self.save_journal()
+        if self.journal and self.journal_saved_at > self.backed_up_at and \
+                time.monotonic() - self.backed_up_at > 30 * 60:
+            self.backup_now()
         if self.ear_state != "idle":
             state = "listening"
         elif self.thinking:
@@ -709,6 +788,8 @@ class App:
             self.draw(t)
             pygame.display.flip()
         self.save_journal()          # window closed: nothing said this session is lost
+        if self.journal and self.journal_saved_at > self.backed_up_at:
+            self.backup_now(wait=True)   # and the encrypted copy goes to GitHub (up to 60 s)
         self.eyes.on = False
         self.voice.stop()
         pygame.quit()
