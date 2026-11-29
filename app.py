@@ -120,6 +120,7 @@ class App:
         self.panel_buttons = {}      # NEW CHAT / CHATS on the transcript panel
         self.emergency_until = 0.0   # emergency overlay stays up for 10 minutes or until Esc
         pygame.key.start_text_input()
+        pygame.key.set_repeat(400, 35)   # hold a key (e.g. Backspace): repeats after 0.4 s, like any text box
 
         # background watchers: global news (alerts on high-impact headlines) and the paper desk
         import news
