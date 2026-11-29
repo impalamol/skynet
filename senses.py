@@ -74,9 +74,11 @@ class Brain:
 
 # ================================================================ ambient audio
 class AmbientAudio:
-    """Low-volume local ambience and scanner tones for the desktop HUD."""
+    """Local ambience for the desktop HUD: a low machine hum (with harmonics so laptop speakers can
+    actually reproduce it), scanner chirps while Skynet thinks, a boot power-up sweep and sentinel pings."""
 
     SAMPLE_RATE = 22050
+    HUM_VOLUME = 0.32
 
     def __init__(self):
         import pygame
@@ -85,6 +87,8 @@ class AmbientAudio:
         self.available = True
         self.error = ""
         self._next_scan = 0.0
+        self._next_ping = 0.0
+        self._scan_step = 0
         try:
             if not pygame.mixer.get_init():
                 pygame.mixer.init(frequency=self.SAMPLE_RATE, size=-16, channels=1, buffer=512)
@@ -92,20 +96,41 @@ class AmbientAudio:
             if sample_format != -16:
                 raise pygame.error("ambient audio requires a signed 16-bit mixer")
             pygame.mixer.set_num_channels(max(8, pygame.mixer.get_num_channels()))
+            tau = 2 * math.pi
+            # 1 s loop: every partial completes whole cycles, so the loop is seamless. 55 Hz fundamental
+            # plus 110/165/220 Hz harmonics (small speakers cannot play the fundamental on its own) and a
+            # slow 2 Hz throb.
             self._hum = pygame.mixer.Sound(buffer=self._samples(
-                1.0, lambda t: 1800 * math.sin(2 * math.pi * 48 * t) +
-                900 * math.sin(2 * math.pi * 64 * t)))
-            self._hum.set_volume(0.18)
-            self._beep = pygame.mixer.Sound(buffer=self._samples(
-                0.12, lambda t: 5200 * math.sin(2 * math.pi * (820 - 240 * t) * t) *
-                min(1.0, t * 80) * max(0.0, (0.12 - t) * 28)))
-            self._beep.set_volume(0.24)
+                1.0, lambda t: (1 + 0.18 * math.sin(tau * 2 * t)) *
+                (2600 * math.sin(tau * 55 * t) + 2100 * math.sin(tau * 110 * t) +
+                 900 * math.sin(tau * 165 * t) + 450 * math.sin(tau * 220 * t))))
+            self._hum.set_volume(self.HUM_VOLUME)
+            self._beeps = [pygame.mixer.Sound(buffer=self._samples(0.09, self._chirp(f0, f1, 0.09)))
+                           for f0, f1 in ((1320, 1180), (980, 1240), (1560, 1560), (880, 760))]
+            for b in self._beeps:
+                b.set_volume(0.30)
+            self._ping = pygame.mixer.Sound(buffer=self._samples(
+                0.6, lambda t: 6000 * math.sin(tau * 640 * t) * math.exp(-t * 7) * min(1.0, t * 300)))
+            self._ping.set_volume(0.30)
+            self._boot = pygame.mixer.Sound(buffer=self._samples(
+                2.4, lambda t: (min(1.0, t * 2) * max(0.0, 1 - max(0.0, t - 2.0) * 2.5)) *
+                (5000 * math.sin(tau * (60 * t + 70 * t * t)) + 1600 * math.sin(tau * (120 * t + 140 * t * t)))))
+            self._boot.set_volume(0.40)
             self._hum_channel = pygame.mixer.Channel(4)
             self._scan_channel = pygame.mixer.Channel(5)
+            self._fx_channel = pygame.mixer.Channel(6)
             self._hum_channel.play(self._hum, loops=-1)
         except pygame.error as exc:
             self.available = False
             self.error = f"Ambient audio unavailable: {exc}"
+
+    @staticmethod
+    def _chirp(f0, f1, length):
+        def sample(t):
+            env = min(1.0, t * 400) * max(0.0, (length - t) / length)
+            freq = f0 + (f1 - f0) * t / length
+            return 6500 * env * math.sin(2 * math.pi * freq * t)
+        return sample
 
     def _samples(self, seconds, sample):
         frames = array.array("h")
@@ -114,19 +139,36 @@ class AmbientAudio:
             frames.extend([value] * self.channels)
         return frames.tobytes()
 
-    def update(self, thinking=False, sentinel=False):
+    def boot(self):
+        """Power-up sweep for the cinematic boot sequence."""
+        if self.available and self.enabled:
+            self._fx_channel.play(self._boot)
+
+    def ping(self):
+        if self.available and self.enabled:
+            self._fx_channel.play(self._ping)
+
+    def update(self, thinking=False, sentinel=False, speaking=False):
         if not self.available:
             return
         if not self.enabled:
             self._hum_channel.stop()
             self._scan_channel.stop()
+            self._fx_channel.stop()
             return
         if not self._hum_channel.get_busy():
             self._hum_channel.play(self._hum, loops=-1)
+        # duck the hum under speech so the voice stays clear
+        self._hum_channel.set_volume(0.45 if speaking else 1.0)
         now = time.monotonic()
-        if (thinking or sentinel) and now >= self._next_scan:
-            self._scan_channel.play(self._beep)
-            self._next_scan = now + (3.0 if thinking else 7.5)
+        if thinking and now >= self._next_scan:
+            # scanner pattern: a short burst of chirps, then a pause
+            self._scan_channel.play(self._beeps[self._scan_step % len(self._beeps)])
+            self._scan_step += 1
+            self._next_scan = now + (0.16 if self._scan_step % 4 else 1.1)
+        elif sentinel and not thinking and now >= self._next_ping:
+            self.ping()
+            self._next_ping = now + 6.0
 
 
 # ================================================================ voice
@@ -220,9 +262,9 @@ class Voice:
 
     CHARS_PER_SEC = 14.0
     language = "auto"   # "auto" follows the script of each sentence; "mr" forces Marathi for Devanagari
-    # English: natural neural voice, a little slower and deeper for Skynet. "offline" = Windows SAPI.
+    # English: natural neural voice, slower and noticeably deeper for Skynet (machine register). "offline" = Windows SAPI.
     english_voice = "en-US-ChristopherNeural"
-    ENGLISH_STYLE = {"rate": "-10%", "pitch": "-18Hz"}
+    ENGLISH_STYLE = {"rate": "-14%", "pitch": "-30Hz"}
     ENGLISH_VOICES = {
         "christopher": "en-US-ChristopherNeural", "andrew": "en-US-AndrewNeural", "guy": "en-US-GuyNeural",
         "eric": "en-US-EricNeural", "brian": "en-US-BrianNeural", "roger": "en-US-RogerNeural",
@@ -339,8 +381,15 @@ class Voice:
                 return val
         return 0.35
 
-    # SAPI Speak flags: async (1) + purge queued speech (2) + plain text, not XML (16)
-    SPEAK_FLAGS = 1 | 2 | 16
+    # SAPI Speak flags: async (1) + purge queued speech (2) + XML markup (8), used to lower the pitch
+    SPEAK_FLAGS = 1 | 2 | 8
+    SAPI_PITCH = '<pitch absmiddle="-7">'      # SAPI pitch runs -10..10; -7 gives a deep machine register
+
+    @staticmethod
+    def _sapi_text(text):
+        """Plain text safe to wrap in SAPI XML: the markup characters are replaced, never escaped, so word
+        positions reported by SAPI still line up with `text` after subtracting the prefix length."""
+        return text.replace("&", " and ").replace("<", " ").replace(">", " ")
 
     def _run(self):
         # Windows SAPI driven directly. (pyttsx3 was dropped: on Windows it spoke only the first
@@ -359,7 +408,7 @@ class Voice:
                 if re.search(r"david|mark|guy|george|ravi|male", tokens.Item(i).GetDescription(), re.I):
                     sp.Voice = tokens.Item(i)
                     break
-            sp.Rate = -2                # slower delivery gives the offline voice a heavier cadence
+            sp.Rate = -3                # slower delivery gives the offline voice a heavier cadence
         except Exception:
             pass
 
@@ -379,15 +428,17 @@ class Voice:
             # English, or the neural voice was unreachable: Windows SAPI (Devanagari then falls
             # back to a Hindi-capable SAPI voice if one is installed, else it is skipped)
             try:
-                sp.Speak(text, self.SPEAK_FLAGS)
+                text = self._sapi_text(text)
+                sp.Speak(self.SAPI_PITCH + text + "</pitch>", self.SPEAK_FLAGS)
+                offset = len(self.SAPI_PITCH)
                 while True:
                     done = sp.WaitUntilDone(40)
                     if gen != self._gen:            # silenced: cut speech immediately
                         sp.Speak("", 1 | 2)
                         break
                     status = sp.Status          # which word SAPI is saying now, for lip-sync
-                    pos, length = status.InputWordPosition, status.InputWordLength
-                    if pos != last_pos and length:
+                    pos, length = status.InputWordPosition - offset, status.InputWordLength
+                    if pos >= 0 and pos != last_pos and length:
                         last_pos = pos
                         self._word = (text[pos:pos + length], time.monotonic())
                     if done:

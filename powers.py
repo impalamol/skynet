@@ -65,6 +65,13 @@ def _web(fn, *args):
     return run
 
 
+def _council_progress(msg):
+    """Live swarm status for the UNITS panel: 'Council member TREND deliberating' -> ('council', 'TREND')."""
+    from senses import events
+    m = re.match(r"Council member (\w+)", msg)
+    events.put(("council", m.group(1) if m else msg))
+
+
 def _read_page():
     from browser import browser
     title, url, text = browser.read()
@@ -415,7 +422,8 @@ def _market_orders(low):
         import swarm
         coin, tf, quote = m.group(1), m.group(2) or "4h", m.group(3)
         return Action(f"Convening the swarm council on {coin.upper()} {tf}. Five agents. Stand by.",
-                      _web(swarm.forecast, coin, tf, quote), analyze=True, prompt=FORECAST_PROMPT,
+                      _web(lambda: swarm.forecast(coin, tf, quote, progress=_council_progress)),
+                      analyze=True, prompt=FORECAST_PROMPT,
                       activity="SWARM COUNCIL IN SESSION")
     return None
 

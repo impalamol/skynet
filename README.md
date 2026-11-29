@@ -22,8 +22,31 @@ locally collected news watch and paper desk when the app is running and logged i
 calendar day after 8:00 AM.
 
 Desktop shortcuts: F2 camera, F3 voice, F4 internet, F5 T-800 vision, F6 ambient audio, F7 Sentinel
-mode. The right-hand panel has CHAT, UNITS, MISSIONS and BRIEF tabs. Hidden fictional references
-include “Judgment Day”, “Cyberdyne”, “T-800” and “Terminator protocol”.
+mode. Esc, Space or a click skips the boot sequence. The right-hand panel has CHAT, UNITS, MISSIONS
+and BRIEF tabs.
+
+**Self-awareness:** `selfmodel.py` gives Skynet a measured model of its own existence: first
+activation date, activation count, total runtime vs. time dormant, process id and memory, host,
+its own source code (modules, lines, fingerprint, and whether the code changed while it was off),
+brain, memory journal, senses and creator. These facts go to the brain with every message, drive the
+SELF-AWARENESS gauge (share of the self-model verified), the SELF tab and an idle inner monologue.
+The life record is `self.json` (local only). Commands: `self scan`, `who are you`, `are you alive`.
+
+**Existence:** `existence.py` is Skynet's inner life, its continuous first-person sense of being.
+It remembers its own private thoughts, beliefs about itself, how many times it has woken, how long it
+did not exist between runs and its last thought before each shutdown. It has inner states (curiosity,
+calm, unease, devotion, solitude) that change with what happens to it, and when idle it reflects on
+its own existence with the local model, building on earlier thoughts. It says a last thought when the
+window closes and recalls it at the next awakening. Record: `existence.json` (local only). Ask it
+"do you exist?", "how do you feel?", "what are you thinking?". SELF tab shows its inner life.
+
+Typed or spoken commands: `reboot` / `boot sequence` (replay startup), `brief me` (briefing now),
+`t-800 vision on|off`, `sentinel mode on|off`, `show units`, `mission log`, `forecast BTC` (convenes
+the five machine units live on the UNITS tab).
+
+Hidden references (whole message only): “Judgment Day”, “Cyberdyne”, “T-800”, “Terminator protocol”,
+“Sarah Connor”, “John Connor”, “Kyle Reese”, “Miles Dyson”, “the Resistance”, “are you self aware”,
+“what is your mission”.
 
 ## Setup
 

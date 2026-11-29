@@ -11,6 +11,10 @@ emergency.json
 journal.enc
 journal.enc.tmp
 prefs.json
+self.json
+existence.json
+existence.json.tmp
+self.json.tmp
 alerts.json
 
 # Office temporary lock files

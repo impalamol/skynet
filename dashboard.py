@@ -173,7 +173,10 @@ def draw_left(app, surf, H, small, font, big, t):
     for i, (key, name, on) in enumerate(toggles):
         chip_r = pygame.Rect(x + 10 + i * tw, y + 2, tw - 6, 16)
         pygame.draw.rect(surf, (50, 12, 12) if on else (16, 12, 14), chip_r, border_radius=3)
-        img = small.render(f"{key} {name} {'ON' if on else 'OFF'}", True, RED if on else DIM)
+        label = f"{key} {name} {'ON' if on else 'OFF'}"
+        if small.size(label)[0] > chip_r.w - 4:          # narrow column / wide fallback font: drop ON/OFF,
+            label = f"{key} {name}"                      # the chip colour already shows the state
+        img = small.render(label, True, RED if on else DIM)
         surf.blit(img, (chip_r.centerx - img.get_width() // 2, chip_r.centery - img.get_height() // 2))
 
     # machine stats

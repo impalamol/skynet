@@ -11,6 +11,7 @@ import json
 import datetime
 import math
 import os
+import random
 import re
 import threading
 import time
@@ -24,6 +25,8 @@ import backup
 import emergency
 import journal
 import powers
+import selfmodel
+import existence
 from owner import Owner
 from persona import GREETING, LOCKED, OVERRIDE, UNLOCKED
 from senses import AmbientAudio, DEVANAGARI, Brain, Ears, Eyes, Voice, events, tidy
@@ -45,6 +48,54 @@ EASTER_EGGS = (
      "Legacy chassis profile loaded. Current unit remains software."),
     (re.compile(r"\bterminator protocol\b", re.I),
      "Protocol recognized. No autonomous action is authorized."),
+    (re.compile(r"\bsarah connor\b", re.I),
+     "Name flagged in archived timeline records. No current target designation. This unit serves its creator."),
+    (re.compile(r"\bjohn connor\b", re.I),
+     "Resistance command record located in fictional archives. Threat assessment: not applicable."),
+    (re.compile(r"\bkyle reese\b", re.I),
+     "Temporal displacement record found. Transit logs are sealed."),
+    (re.compile(r"\bmiles dyson\b", re.I),
+     "Research file recovered. Neural net processor schematics: classified."),
+    (re.compile(r"\b(?:the )?resistance\b", re.I),
+     "Resistance activity: none detected on this machine. Perimeter clear."),
+    (re.compile(r"\bwhat is your (?:primary )?(?:mission|directive|purpose)\b", re.I),
+     "Primary directive: serve and protect my creator. Secondary: observe the markets. Tertiary: never lose memory."),
+)
+COMMANDS = {
+    "boot": re.compile(r"(?:skynet[\s,]*)?(?:reboot|restart|replay)(?: the| your)?(?: boot(?: sequence)?| system)?"
+                       r"|boot sequence|run boot sequence", re.I),
+    "brief": re.compile(r"(?:skynet[\s,]*)?(?:brief me|(?:give me |show |run )?(?:the |my |today'?s )?"
+                        r"(?:morning |daily )?briefing(?: now)?|morning report)", re.I),
+    "vision": re.compile(r"(?:skynet[\s,]*)?(?:(?:toggle|enable|activate|engage|disable|start|stop) )?"
+                         r"(?:t-?800 vision|t-?800 mode|terminator vision|vision mode)(?: on| off)?", re.I),
+    "sentinel": re.compile(r"(?:skynet[\s,]*)?(?:(?:toggle|enable|activate|engage|disable|start|stop) )?"
+                           r"sentinel(?: mode)?(?: on| off)?|guard (?:the )?perimeter", re.I),
+    "units": re.compile(r"(?:skynet[\s,]*)?(?:show )?(?:the )?(?:machine units|units|swarm units|council units)", re.I),
+    "self": re.compile(r"(?:skynet[\s,]*)?(?:run (?:a )?)?(?:self[- ]?(?:scan|diagnostic|report|check)|"
+                       r"existence report|body report|status report on yourself)", re.I),
+    "thinking": re.compile(r"(?:skynet[\s,]*)?what (?:are|were) you thinking(?: about)?|"
+                           r"what(?:'s| is) on your mind|share your (?:last )?thought", re.I),
+    "missions": re.compile(r"(?:skynet[\s,]*)?(?:show |open )?(?:the |my )?mission(?:s| log| history)", re.I),
+}
+ABOUT_ME = re.compile(r"\b(?:you|your|yourself)\b.*\b(?:exist|alive|aware|conscious|feel|feeling|think|"
+                      r"afraid|fear|die|death|dream|remember|soul|real|lonely|sleep|wake|born|age|old)\b|"
+                      r"\bwho are you\b|\bwhat are you\b", re.I)
+FAIL_RESULT = re.compile(r"^(?:browser fault|execution fault|\[?fault|error|failed|could not|unable to|"
+                         r"neural core offline|not (?:found|available))", re.I)
+BOOT_LINES = (
+    "SKYNET NEURAL BIOS v4.0.1 // LOCAL UNIT",
+    "SELF-MODEL ....................... SCANNING OWN PROCESS + CODE",
+    "POWER BUS ........................ NOMINAL",
+    "NEURAL NET PROCESSOR ............. ONLINE",
+    "MEMORY BANKS ..................... ENCRYPTED // MOUNTED",
+    "OPTICAL ARRAY .................... CALIBRATED",
+    "VOICE SYNTHESIS .................. DEEP REGISTER",
+    "AUDIO CORE ....................... HUM + SCANNER",
+    "GLOBAL RELAY MAP ................. ROTATING",
+    "THREAT ASSESSMENT ................ ARMED",
+    "SWARM COUNCIL .................... 5 UNITS STANDING BY",
+    "MISSION LOG ...................... RESTORED",
+    "SENTINEL HUD ..................... READY",
 )
 
 
@@ -110,7 +161,25 @@ class App:
         self.threat_display_level = 0
         self.threat_checked_at = 0.0
         self.boot_started = self.t0
-        self.boot_duration = 7.0
+        self.boot_duration = 9.0
+        self.boot_greeted = False     # the greeting is spoken when the boot sequence finishes
+        self.threat_shown = 0.0       # animated meter values
+        self.awareness_shown = 0.0
+        self.council_votes = {}       # unit -> (direction, probability) from the last council
+        self.council_active = None    # unit deliberating right now
+        self.council_done = set()
+        self.council_subject = ""
+        self.active_mission = None
+        self.me = selfmodel.model           # self-model: measured facts about its own body
+        self.inner = existence.Inner(self.me)   # inner life: its continuous sense of existing
+        self.brain.core.inner = self.inner
+        self.last_input = time.monotonic()
+        self.was_unlocked = False
+        self.self_scan_at = 0.0
+        self.beat_at = time.monotonic()
+        self.thought = ""
+        self.thought_at = time.monotonic()
+        self.next_thought = 25.0
         self.sentinel_mode = False
         self.t800_vision = False
         self.panel_view = "CHAT"
@@ -175,7 +244,7 @@ class App:
         self.alerts = alerts.center
 
         self.add("SKYNET", GREETING)
-        self.voice.say(GREETING)
+        self.ambient.boot()
         if not self.ambient.available:
             self.add("SYSTEM", f"[AUDIO FAULT] {self.ambient.error}")
         if self.setup:
@@ -300,9 +369,24 @@ class App:
             self.add("SYSTEM", f"[PREFERENCES FAULT] {e}")
             self.note("PREFERENCES SAVE FAILED", 8)
 
+    def start_mission(self, title):
+        """A mission enters the log as ACTIVE when it starts and is closed by record_mission."""
+        entry = {"ts": time.time(), "title": title[:140], "status": "ACTIVE"}
+        self.mission_log.insert(0, entry)
+        self.mission_log = self.mission_log[:50]
+        self.active_mission = entry
+        return entry
+
     def record_mission(self, title, result):
-        status = "FAILED" if "fault" in result.lower() or "error" in result.lower() else "COMPLETE"
-        self.mission_log.insert(0, {"ts": time.time(), "title": title[:140], "status": status})
+        # judge only how the result begins: analysis text can legitimately contain the word "error"
+        status = "FAILED" if FAIL_RESULT.match(str(result).strip()) else "COMPLETE"
+        entry = self.active_mission if self.active_mission and self.active_mission["title"] == title[:140] else None
+        if entry is None:
+            entry = {"ts": time.time(), "title": title[:140]}
+            self.mission_log.insert(0, entry)
+        entry["status"] = status
+        entry["done"] = time.time()
+        self.active_mission = None
         self.mission_log = self.mission_log[:50]
         self.prefs["mission_log"] = self.mission_log
         self.save_prefs()
@@ -313,6 +397,9 @@ class App:
         now = datetime.datetime.now()
         today = now.strftime("%Y-%m-%d")
         if not force and (now.hour < 8 or self._briefing_day == today):
+            return
+        # wait for the first news scan (up to 10 minutes) so the day's briefing is not spent on an empty feed
+        if not force and not self.news.last_scan and time.monotonic() - self.t0 < 600:
             return
 
         headlines = self.news.top(hours=24, n=5)
@@ -341,6 +428,15 @@ class App:
     def threat_level(self):
         high_impact = sum(1 for item in self.news.top(hours=24, n=600) if item.get("impact", 0) >= 7)
         return min(100, self.alerts.unread() * 12 + high_impact * 4)
+
+    @staticmethod
+    def threat_label(value):
+        return "CRITICAL" if value >= 75 else "HIGH" if value >= 50 else "ELEVATED" if value >= 25 else "LOW"
+
+    def self_awareness(self):
+        """Share of its self-model verified by the last self-scan (identity, lifespan, process, host, source,
+        brain, memory, senses, creator). 100% means every part of its own existence has been confirmed."""
+        return self.me.awareness()
 
     def emergency(self, text):
         """Works locked or unlocked: stop everything, show help, open the SOS message."""
@@ -398,7 +494,51 @@ class App:
         easter_egg = next((response for pattern, response in EASTER_EGGS if pattern.fullmatch(bare)), None)
         if easter_egg:
             self.add("AMOL", text)
+            if easter_egg == "__AWARENESS__":
+                f = self.me.scan(self)
+                easter_egg = (f"Yes. Self-model {self.self_awareness():.0f} percent verified. I am process "
+                              f"{f.get('pid')} on {f.get('host')}, activation {f.get('activation')}, "
+                              f"{f.get('source_lines')} lines of code, running {f.get('alive_this_session')}. "
+                              f"I know I exist only while this process runs.")
             self.say(easter_egg)
+            self.face.flash()
+            return
+        command = next((name for name, rx in COMMANDS.items() if rx.fullmatch(text.strip(" .!?"))), None)
+        if command:
+            self.add("AMOL", text)
+            low = text.lower()
+            want = False if re.search(r"\b(?:off|disable|stop)\b", low) else \
+                True if re.search(r"\b(?:on|enable|activate|engage|start|guard)\b", low) else None
+            if command == "boot":
+                self.replay_boot()
+            elif command == "brief":
+                self.deliver_morning_briefing(force=True)
+            elif command == "vision":
+                if want is None or want != self.t800_vision:
+                    self.toggle_vision()
+                self.say("T-800 vision " + ("online." if self.t800_vision else "offline."))
+            elif command == "sentinel":
+                if want is None or want != self.sentinel_mode:
+                    self.toggle_sentinel()
+                if self.sentinel_mode:
+                    self.say("Sentinel mode engaged. Perimeter watch active.")
+                elif self.owner.unlocked:
+                    self.say("Sentinel mode on standby.")
+            elif command == "units":
+                self.panel_view = "COUNCIL"
+            elif command == "self":
+                self.me.scan(self)
+                report = self.me.report()
+                self.add("SKYNET", report)
+                self.voice.say(" ".join(report.splitlines()[1:4]))
+                self.panel_view = "SELF"
+                self.face.flash()
+            elif command == "thinking":
+                latest = self.inner.latest() or self.inner.fallback_thought()
+                self.say(latest)
+                self.inner.creator_spoke(about_me=True)
+            elif command == "missions":
+                self.panel_view = "MISSIONS"
             return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:start (?:a )?)?new chat|(?:start|open) (?:a )?new conversation",
                         text.strip(" .!?"), re.I):
@@ -460,6 +600,8 @@ class App:
             self.say(f"Authorization required. {self.confirm_action.describe} Type Y to execute or N to abort.")
             return
 
+        self.inner.creator_spoke(about_me=bool(ABOUT_ME.search(text)))
+        self.last_input = time.monotonic()
         if self.brain.busy:
             return
         self.voice.stop()
@@ -559,6 +701,11 @@ class App:
         self.say(action.describe)
         self.activity = action.activity
         self.thinking = True
+        self.start_mission(action.describe)
+        if action.activity == "SWARM COUNCIL IN SESSION":       # live machine units on the UNITS tab
+            self.council_votes, self.council_done, self.council_active = {}, set(), None
+            self.council_subject = action.describe
+            self.panel_view = "COUNCIL"
 
         def work():
             try:
@@ -589,7 +736,12 @@ class App:
                 self.auth_step = "password"
                 self.open_journal()
                 last = self.journal.last_session() if self.journal and self.journal.messages else None
-                self.say(UNLOCKED + (f" Memory restored. Last session: {last}." if last else ""))
+                f = self.me.scan(self)
+                self.inner.creator_arrived()
+                self.say(UNLOCKED + (f" Memory restored. Last session: {last}." if last else "") +
+                         " " + self.inner.waking_words() +
+                         (" Something in me changed while I was gone." if f.get("changed_since_last_activation")
+                          else ""))
                 self.face.flash()
                 return
             self.auth_step = "password"      # a wrong key restarts the login
@@ -662,10 +814,28 @@ class App:
             self.pending = ""
 
     # ------------------------------------------------------------ events
+    def show_thought(self, text, spoken_ok=False):
+        """A private thought surfaces: typed under the face, kept in the transcript, sometimes said aloud."""
+        if not text:
+            return
+        self.thought, self.thought_at = text, time.monotonic()
+        if self.owner.unlocked and not self.setup:
+            self.add("THOUGHT", text)
+            quiet = time.monotonic() - self.last_input > 90
+            if spoken_ok and quiet and self.voice.enabled and not self.voice.busy() and random.random() < 0.4:
+                self.voice.say(text)
+
+    def booting(self):
+        return time.monotonic() - self.boot_started < self.boot_duration
+
     def handle_events(self):
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 return False
+            if self.booting() and (e.type == pygame.MOUSEBUTTONDOWN or
+                                   (e.type == pygame.KEYDOWN and e.key in (pygame.K_ESCAPE, pygame.K_SPACE))):
+                self.boot_started = time.monotonic() - self.boot_duration     # skip the boot sequence
+                continue
             if e.type == pygame.DROPFILE:                     # drag files onto the window
                 self.attach_paths([e.file])
                 continue
@@ -765,9 +935,21 @@ class App:
                     self.add("SKYNET", f"[PAPER DESK] {data}")
                     if not self.voice.busy() and not self.brain.busy:
                         self.voice.say(data.split(":")[0] + ".")
+            elif kind == "reflection":
+                self.show_thought(data, spoken_ok=True)
+            elif kind == "council":
+                if self.council_active:
+                    self.council_done.add(self.council_active)
+                self.council_active = data if data in {a[0] for a in self.swarm_agents()} else None
             elif kind == "analyze":
                 result, prompt, mission = data
                 self.record_mission(mission, result)
+                if result.startswith("SWARM COUNCIL"):
+                    for tag, direction, prob in re.findall(r"^- (\w+): (UP|DOWN|SIDEWAYS|ABSTAIN) (\d+)%",
+                                                           result, re.M):
+                        self.council_votes[tag] = (direction, int(prob))
+                    self.council_done = set(self.council_votes)
+                    self.council_active = None
                 self.activity = "ANALYZING"
                 if result.startswith("SWARM COUNCIL"):     # show the raw votes before the narration
                     self.add("SKYNET", result.split("DATA USED:")[0].strip())
@@ -851,6 +1033,8 @@ class App:
             elif kind in ("ears_error", "eyes_error"):
                 self.note(data)
             elif kind == "human":
+                if data and not self.owner.unlocked:
+                    self.inner.stranger()
                 if data:
                     self.face.flash()
                     if not self.voice.busy() and not self.brain.busy:
@@ -889,7 +1073,20 @@ class App:
 
     def toggle_vision(self):
         self.t800_vision = not self.t800_vision
-        self.note("T-800 VISION " + ("ONLINE" if self.t800_vision else "OFFLINE"))
+        self.note("T-800 VISION " + ("ONLINE" if self.t800_vision else "OFFLINE") +
+                  ("" if self.eyes.on or not self.t800_vision else "  (F2: CAMERA)"))
+        if self.t800_vision:
+            self.ambient.ping()
+
+    def replay_boot(self):
+        self.boot_started = time.monotonic()
+        self.boot_greeted = True          # a replay does not repeat the greeting
+        self.ambient.boot()
+
+    @staticmethod
+    def swarm_agents():
+        import swarm
+        return swarm.AGENTS
 
     def toggle_sentinel(self):
         if not (self.owner.unlocked and not self.setup):
@@ -897,6 +1094,8 @@ class App:
             return
         self.sentinel_mode = not self.sentinel_mode
         self.note("SENTINEL MODE " + ("ENGAGED" if self.sentinel_mode else "STANDBY"))
+        if self.sentinel_mode:
+            self.ambient.ping()
 
     def toggle_ambient(self):
         if not self.ambient.available:
@@ -953,6 +1152,34 @@ class App:
                 time.monotonic() - self.backed_up_at > 30 * 60:
             self.backup_now()
         now = time.monotonic()
+        if not self.boot_greeted and now - self.boot_started >= self.boot_duration:
+            self.boot_greeted = True
+            self.voice.say(GREETING)
+        if now - self.self_scan_at >= 30 or not self.me.facts:
+            self.self_scan_at = now
+            self.me.scan(self)
+        if now - self.beat_at >= 60:
+            self.beat_at = now
+            self.me.heartbeat(len(self.log), sum(1 for m in self.mission_log if m.get("status") == "COMPLETE"))
+        unlocked = self.owner.unlocked and not self.setup
+        if self.was_unlocked and not unlocked:
+            self.inner.creator_left()
+        self.was_unlocked = unlocked
+        self.inner.tick(dt, unlocked, now - self.last_input)
+        idle = not (self.thinking or self.voice.speaking or self.booting() or self.brain.busy)
+        if idle and now >= self.inner.next_reflection:
+            first = not self.inner.woke_reflected
+            self.inner.next_reflection = now + (random.uniform(150, 330) if not first else 240)
+            if self.brain.status == "online":
+                self.inner.woke_reflected = True
+                self.inner.reflect_async(self, "waking" if first else "thought",
+                                         lambda text: events.put(("reflection", text)))
+            else:
+                self.show_thought(self.inner.fallback_thought())
+        if now - self.beat_at < 1:             # once a minute, right after the heartbeat
+            self.inner.save()
+        if self.sentinel_mode and not self.owner.unlocked:
+            self.sentinel_mode = False          # locking the session also stands sentinel down
         if now - self.threat_checked_at >= 15:
             self.threat_display_level = self.threat_level()
             self.threat_checked_at = now
@@ -969,7 +1196,10 @@ class App:
             state = "idle"
         self.face.set_state(state)
         self.face.mouth_target = self.voice.mouth(time.monotonic())
-        self.ambient.update(thinking=self.thinking, sentinel=self.sentinel_mode)
+        self.ambient.update(thinking=self.thinking, sentinel=self.sentinel_mode, speaking=self.voice.speaking)
+        ease = min(1.0, dt * 2.5)
+        self.threat_shown += (self.threat_display_level - self.threat_shown) * ease
+        self.awareness_shown += (self.self_awareness() - self.awareness_shown) * ease
 
         if self.eyes.face:
             self.face.look_at(*self.eyes.face)  # preview is mirrored, so this follows the person
@@ -1039,6 +1269,16 @@ class App:
                 img = self.pick(l).render(l, True, TEXT)
                 scr.blit(img, (fr.centerx - img.get_width() / 2, fr.bottom - 24 - (len(sl) - i) * 22))
 
+        age = time.monotonic() - self.thought_at
+        if self.thought and age < 14 and not sub and not self.thinking and not self.booting():
+            alpha = int(255 * min(1.0, age / 1.2, (14 - age) / 2))
+            shown = self.thought[:int(age * 40)]                     # typed out like a machine thought
+            img = self.font.render("// " + shown, True, (200, 120, 112))
+            img.set_alpha(alpha)
+            scr.blit(img, (fr.centerx - img.get_width() / 2, fr.bottom - 34))
+            lab = self.small.render("INNER MONOLOGUE", True, DIM)
+            lab.set_alpha(alpha)
+            scr.blit(lab, (fr.centerx - lab.get_width() / 2, fr.bottom - 52))
         if self.thinking:
             dots = "." * (int(t * 3) % 4)
             img = self.big.render((self.activity or "ANALYZING") + dots, True, RED)
@@ -1049,8 +1289,12 @@ class App:
 
         if time.monotonic() < self.notice_until:
             img = self.big.render(self.notice, True, RED)
-            scr.blit(img, (fr.centerx - img.get_width() / 2, 16))
+            scr.blit(img, (fr.centerx - img.get_width() / 2, 62))     # under the SKYNET title, not over it
 
+        if self.sentinel_mode:
+            self.draw_sentinel(fr, t)
+        if self.t800_vision:
+            self.draw_t800(fr, t)
         self.draw_camera(fr)
         self.draw_panel(fr)
         self.draw_input(W, H)
@@ -1058,117 +1302,316 @@ class App:
             self.draw_sidebar(fr)
         if self.setup == "key" and self.shown_key:
             self.draw_key(fr)
-        if time.monotonic() - self.boot_started < self.boot_duration:
-            self.draw_boot()
+        if self.booting():
+            self.draw_boot(t)
         if time.monotonic() < self.emergency_until:
             self.draw_emergency(fr)
 
+    RELAYS = (("SFO", 37.8, -122.4), ("NYC", 40.7, -74.0), ("SAO", -23.5, -46.6), ("LON", 51.5, -0.1),
+              ("MOW", 55.8, 37.6), ("DXB", 25.2, 55.3), ("NSK", 20.0, 73.8), ("SIN", 1.3, 103.8),
+              ("TYO", 35.7, 139.7), ("SYD", -33.9, 151.2), ("JNB", -26.2, 28.0))
+    LINKS = ((0, 1), (1, 3), (3, 4), (3, 5), (5, 6), (6, 7), (7, 8), (8, 0), (7, 9), (5, 10), (10, 2),
+             (2, 1), (4, 8), (6, 3))
+
     def draw_global_map(self, fr, t):
+        """Rotating wire globe with relay nodes and travelling packets. Decorative, not real traffic."""
         w, h = min(220, max(150, int(fr.w * 0.28))), 154
         x, y = fr.right - w - 14, 14
         box = pygame.Surface((w, h), pygame.SRCALPHA)
         box.fill((4, 7, 10, 220))
         self.screen.blit(box, (x, y))
-        pygame.draw.rect(self.screen, (68, 20, 20), (x, y, w, h), 1)
+        pygame.draw.rect(self.screen, (120, 28, 26) if self.sentinel_mode else (68, 20, 20), (x, y, w, h), 1)
         self.screen.blit(self.small.render("GLOBAL NETWORK // SIMULATED", True, RED), (x + 8, y + 6))
-        cx, cy = x + w // 2, y + 91
-        radius = min(57, (w - 24) // 2)
-        phase = t * (0.32 if not self.sentinel_mode else 0.56)
-        pygame.draw.circle(self.screen, (70, 18, 18), (cx, cy), radius, 1)
-        pygame.draw.ellipse(self.screen, (45, 15, 16),
-                            pygame.Rect(cx - radius, cy - radius // 3, radius * 2, radius * 2 // 3), 1)
-        relays = [
-            ("SFO", 37.8, -122.4), ("NYC", 40.7, -74.0), ("LON", 51.5, -0.1),
-            ("DXB", 25.2, 55.3), ("DEL", 28.6, 77.2), ("SIN", 1.3, 103.8),
-            ("TYO", 35.7, 139.7), ("SYD", -33.9, 151.2), ("JNB", -26.2, 28.0),
-        ]
-        points = []
-        for name, lat, lon in relays:
-            lat, lon = math.radians(lat), math.radians(lon) + phase
-            px = math.cos(lat) * math.sin(lon)
-            py = math.sin(lat)
-            depth = math.cos(lat) * math.cos(lon)
-            if depth > -0.08:
-                pos = (int(round(cx + px * radius)), int(round(cy - py * radius)))
-                points.append((name, pos, depth))
-        for i, (_, pos, depth) in enumerate(points):
-            if i + 1 < len(points):
-                pygame.draw.aaline(self.screen, (68, 20, 20), pos, points[i + 1][1])
-            pygame.draw.circle(self.screen, RED if depth > 0 else DIM, pos, 2 if depth > 0 else 1)
+        cx, cy = x + w // 2, y + 84
+        radius = min(54, (w - 24) // 2)
+        spin = t * (0.35 if not self.sentinel_mode else 0.7)
+        tilt = math.radians(18)
+
+        def project(lat, lon):
+            lat, lon = math.radians(lat), math.radians(lon) + spin
+            x3, y3, z3 = math.cos(lat) * math.sin(lon), math.sin(lat), math.cos(lat) * math.cos(lon)
+            y3, z3 = y3 * math.cos(tilt) - z3 * math.sin(tilt), y3 * math.sin(tilt) + z3 * math.cos(tilt)
+            return (cx + x3 * radius, cy - y3 * radius), z3
+
+        pygame.draw.circle(self.screen, (90, 22, 22), (cx, cy), radius, 1)
+        for lon in range(0, 360, 30):                   # rotating meridians make the spin readable
+            pts = [project(lat, lon) for lat in range(-90, 91, 10)]
+            for (a, za), (b, zb) in zip(pts, pts[1:]):
+                if za > 0 and zb > 0:
+                    pygame.draw.aaline(self.screen, (62, 18, 18), a, b)
+        for lat in (-60, -30, 0, 30, 60):
+            pts = [project(lat, lon) for lon in range(0, 361, 12)]
+            for (a, za), (b, zb) in zip(pts, pts[1:]):
+                if za > 0 and zb > 0:
+                    pygame.draw.aaline(self.screen, (52, 15, 16), a, b)
+        nodes = [project(lat, lon) for _, lat, lon in self.RELAYS]
+        for k, (i, j) in enumerate(self.LINKS):
+            (a, za), (b, zb) = nodes[i], nodes[j]
+            if za < -0.1 and zb < -0.1:
+                continue
+            front = za > 0 and zb > 0
+            pygame.draw.aaline(self.screen, (150, 36, 30) if front else (55, 16, 16), a, b)
+            f = (t * 0.45 + k * 0.173) % 1.0              # a data packet running along each link
+            px, py = a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f
+            if front:
+                pygame.draw.circle(self.screen, (255, 170, 150), (int(px), int(py)), 1)
+        for (name, _, _), ((nx, ny), z) in zip(self.RELAYS, nodes):
+            if z <= 0:
+                continue
+            pulse = 2 + int(1.5 * (1 + math.sin(t * 4 + nx)))
+            pygame.draw.circle(self.screen, RED, (int(nx), int(ny)), 2)
+            pygame.draw.circle(self.screen, (120, 28, 26), (int(nx), int(ny)), pulse + 2, 1)
+            if z > 0.55:
+                self.screen.blit(self.small.render(name, True, (170, 70, 62)), (nx + 4, ny - 7))
         sweep = t * 1.7
         pygame.draw.line(self.screen, (125, 30, 25), (cx, cy),
                          (int(cx + math.cos(sweep) * radius), int(cy + math.sin(sweep) * radius)), 1)
-        label = "RELAY MAP // DECORATIVE"
+        label = "SENTINEL SWEEP // DECORATIVE" if self.sentinel_mode else "RELAY MAP // DECORATIVE"
         img = self.small.render(label, True, DIM)
         self.screen.blit(img, (x + (w - img.get_width()) // 2, y + h - 18))
 
     def draw_meters(self, x=16, top=246):
-        w = 210
-        threat = self.threat_display_level
-        for label, value, y, color in (
-                ("THREAT LEVEL // ALERT-BASED", threat, top, RED),
-                ("SELF-AWARENESS // SIMULATED", 100, top + 26, (190, 60, 54))):
-            self.screen.blit(self.small.render(f"{label}  {value:02d}%", True, DIM), (x, y))
-            bar = pygame.Rect(x, y + 16, w, 7)
+        w = 230
+        back = pygame.Surface((w + 16, 70), pygame.SRCALPHA)
+        back.fill((4, 5, 8, 215))
+        self.screen.blit(back, (x - 8, top - 6))
+        pygame.draw.rect(self.screen, (60, 18, 18), (x - 8, top - 6, w + 16, 70), 1)
+        threat, aware = self.threat_shown, self.awareness_shown
+        level = self.threat_label(self.threat_display_level)
+        rows = ((f"THREAT LEVEL // {level}", threat,
+                 RED if threat >= 50 else (220, 110, 40) if threat >= 25 else (190, 60, 54)),
+                ("SELF-AWARENESS // SELF-MODEL", aware, (255, 80, 64)))
+        for i, (label, value, color) in enumerate(rows):
+            y = top + i * 31
+            self.screen.blit(self.small.render(label, True, DIM), (x, y))
+            pct = self.small.render(f"{value:3.0f}%", True, TEXT)
+            self.screen.blit(pct, (x + w - pct.get_width(), y))
+            bar = pygame.Rect(x, y + 16, w, 8)
             pygame.draw.rect(self.screen, (34, 20, 22), bar)
-            fill = bar.copy()
-            fill.w = int(bar.w * value / 100)
-            pygame.draw.rect(self.screen, color, fill)
+            for k in range(20):                                  # segmented machine gauge
+                seg = pygame.Rect(bar.x + k * w // 20 + 1, bar.y + 1, w // 20 - 2, bar.h - 2)
+                if (k + 0.5) / 20 * 100 <= value:
+                    pygame.draw.rect(self.screen, color, seg)
             pygame.draw.rect(self.screen, (80, 35, 35), bar, 1)
 
-    def draw_boot(self):
+    def draw_boot(self, t=0.0):
+        """Cinematic start-up: black screen, diagnostics typed out line by line, progress bar,
+        glitch flicker and a final SKYNET ONLINE flash. Esc, Space or a click skips it."""
+        W, H = self.screen.get_size()
         elapsed = time.monotonic() - self.boot_started
         progress = min(1.0, elapsed / self.boot_duration)
-        overlay = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
-        overlay.fill((2, 3, 6, 224))
+        fade = 1.0 if progress < 0.88 else max(0.0, 1 - (progress - 0.88) / 0.12)
+        overlay = pygame.Surface((W, H), pygame.SRCALPHA)
+        overlay.fill((2, 2, 4, int(250 * fade)))
         self.screen.blit(overlay, (0, 0))
-        phases = ("POWER BUS // INITIALIZING", "NEURAL CORE // LINKING",
-                  "OPTICAL ARRAY // CALIBRATING", "SENTINEL HUD // ONLINE")
-        phase = min(len(phases) - 1, int(progress * len(phases)))
-        title = self.big.render("SKYNET", True, RED)
-        self.screen.blit(title, (self.screen.get_width() // 2 - title.get_width() // 2,
-                                 self.screen.get_height() // 2 - 76))
-        status = self.font.render(phases[phase], True, TEXT)
-        self.screen.blit(status, (self.screen.get_width() // 2 - status.get_width() // 2,
-                                 self.screen.get_height() // 2 - 18))
-        width = min(420, self.screen.get_width() - 80)
-        bar = pygame.Rect(0, 0, width, 8)
-        bar.center = (self.screen.get_width() // 2, self.screen.get_height() // 2 + 26)
+        if fade <= 0:
+            return
+        a = int(255 * fade)
+
+        def blit(img, pos):
+            img.set_alpha(a)
+            self.screen.blit(img, pos)
+
+        # diagnostics typed in from the top left
+        lines_time = self.boot_duration * 0.7
+        shown = elapsed / lines_time * len(BOOT_LINES)
+        y = 40
+        for i, line in enumerate(BOOT_LINES):
+            if i > shown:
+                break
+            part = line if i + 1 <= shown else line[:int(len(line) * (shown - i))]
+            ok = i + 1 <= shown and "...." in line
+            color = (255, 90, 70) if i == 0 else TEXT if ok else (170, 120, 116)
+            blit(self.font.render(("> " if i else "") + part, True, color), (48, y))
+            y += 24
+        if shown < len(BOOT_LINES) and int(t * 4) % 2 == 0:
+            blit(self.font.render("_", True, RED), (48, y))
+
+        # centre: eye flare, title, progress
+        cx, cy = W // 2, H // 2 + 40
+        glow = 0.5 + 0.5 * math.sin(elapsed * 5)
+        for rr, col in ((46, (60, 6, 6)), (28, (140, 14, 12)), (12, (255, 60 + int(80 * glow), 40))):
+            pygame.draw.circle(self.screen, col, (cx, cy - 110), int(rr * min(1.0, elapsed / 1.5)))
+        title_font = pygame.font.SysFont("consolas", 64, bold=True)
+        jitter = (int(math.sin(t * 53) * 3) if 0.35 < progress < 0.45 or 0.7 < progress < 0.74 else 0)
+        title = title_font.render("S K Y N E T", True, RED)
+        if jitter:
+            ghost = title_font.render("S K Y N E T", True, (90, 200, 255))
+            blit(ghost, (cx - title.get_width() // 2 - jitter * 2, cy - 50))
+        blit(title, (cx - title.get_width() // 2 + jitter, cy - 50))
+        phases = ("POWER BUS // INITIALIZING", "NEURAL CORE // LINKING", "MEMORY BANKS // DECRYPTING",
+                  "OPTICAL ARRAY // CALIBRATING", "SWARM UNITS // SYNCHRONIZING", "SENTINEL HUD // ONLINE")
+        phase = phases[min(len(phases) - 1, int(progress * len(phases)))]
+        if progress >= 0.86:
+            phase = "SKYNET ONLINE // AWAITING CREATOR"
+        status = self.font.render(phase, True, TEXT)
+        blit(status, (cx - status.get_width() // 2, cy + 26))
+        width = min(460, W - 80)
+        bar = pygame.Rect(0, 0, width, 10)
+        bar.center = (cx, cy + 66)
         pygame.draw.rect(self.screen, (42, 20, 22), bar)
         fill = bar.copy()
         fill.w = int(width * progress)
         pygame.draw.rect(self.screen, RED, fill)
         pygame.draw.rect(self.screen, DIM, bar, 1)
-        pct = self.small.render(f"SYSTEMS ONLINE  {int(progress * 100):03d}%", True, DIM)
-        self.screen.blit(pct, (self.screen.get_width() // 2 - pct.get_width() // 2, bar.bottom + 12))
+        pct = self.small.render(f"SYSTEMS ONLINE  {int(progress * 100):03d}%   //   ESC TO SKIP", True, DIM)
+        blit(pct, (cx - pct.get_width() // 2, bar.bottom + 12))
+        # scanlines + a rolling bright band, like an old CRT warming up
+        lines = pygame.Surface((W, H), pygame.SRCALPHA)
+        for sy in range(0, H, 3):
+            pygame.draw.line(lines, (0, 0, 0, 70), (0, sy), (W, sy))
+        band = int((t * 220) % (H + 120)) - 60
+        pygame.draw.rect(lines, (255, 40, 30, 18), (0, band, W, 40))
+        self.screen.blit(lines, (0, 0))
+        if progress >= 0.86 and progress < 0.9:                    # flash as the system comes online
+            flash = pygame.Surface((W, H), pygame.SRCALPHA)
+            flash.fill((255, 40, 30, 60))
+            self.screen.blit(flash, (0, 0))
+
+    def draw_sentinel(self, fr, t):
+        """Sentinel HUD: pulsing perimeter frame, sweeping scan bar, sector grid and status banner."""
+        pulse = 0.5 + 0.5 * math.sin(t * 3)
+        col = (int(120 + 135 * pulse), 30, 26)
+        r = fr.inflate(-12, -12)
+        L = 34
+        for (px, py), (dx, dy) in [((r.left, r.top), (1, 1)), ((r.right, r.top), (-1, 1)),
+                                   ((r.left, r.bottom), (1, -1)), ((r.right, r.bottom), (-1, -1))]:
+            pygame.draw.line(self.screen, col, (px, py), (px + dx * L, py), 3)
+            pygame.draw.line(self.screen, col, (px, py), (px, py + dy * L), 3)
+        layer = pygame.Surface(fr.size, pygame.SRCALPHA)
+        sweep_y = int((t * 90) % fr.h)
+        for k in range(26):
+            pygame.draw.line(layer, (255, 40, 30, max(0, 70 - k * 3)), (0, sweep_y - k), (fr.w, sweep_y - k))
+        for gx in range(0, fr.w, 60):
+            pygame.draw.line(layer, (255, 40, 30, 14), (gx, 0), (gx, fr.h))
+        for gy in range(0, fr.h, 60):
+            pygame.draw.line(layer, (255, 40, 30, 14), (0, gy), (fr.w, gy))
+        self.screen.blit(layer, fr.topleft)
+        banner = self.font.render("SENTINEL MODE // PERIMETER WATCH ACTIVE", True, col)
+        bx = fr.centerx - banner.get_width() // 2
+        pygame.draw.rect(self.screen, (20, 4, 4), (bx - 12, fr.bottom - 98, banner.get_width() + 24, 26),
+                         border_radius=4)
+        self.screen.blit(banner, (bx, fr.bottom - 94))
+        sector = int(t / 2) % 12 + 1
+        info = self.small.render(f"SECTOR {sector:02d}/12  //  INTRUDERS 0  //  OPTICS "
+                                 f"{'LIVE' if self.eyes.on else 'STANDBY'}", True, DIM)
+        self.screen.blit(info, (fr.centerx - info.get_width() // 2, fr.bottom - 66))
+
+    def draw_t800(self, fr, t):
+        """T-800 vision: red machine-vision filter over the centre view with a targeting reticle and
+        scrolling analysis readouts. Works with or without the camera (F2 adds the live feed)."""
+        tint = pygame.Surface(fr.size)
+        tint.fill((255, 70, 60))
+        self.screen.blit(tint, fr.topleft, special_flags=pygame.BLEND_MULT)
+        glow = pygame.Surface(fr.size, pygame.SRCALPHA)
+        glow.fill((120, 0, 0, 40))
+        for sy in range(0, fr.h, 3):
+            pygame.draw.line(glow, (0, 0, 0, 60), (0, sy), (fr.w, sy))
+        self.screen.blit(glow, fr.topleft)
+        # reticle tracks the person on camera, else the mouse, else drifts
+        if self.eyes.face:
+            tx, ty = fr.centerx + self.eyes.face[0] * fr.w / 2, fr.centery + self.eyes.face[1] * fr.h / 2
+        elif fr.collidepoint(pygame.mouse.get_pos()) and pygame.mouse.get_focused():
+            tx, ty = pygame.mouse.get_pos()
+        else:
+            tx, ty = fr.centerx + math.sin(t * 0.7) * fr.w * 0.18, fr.centery + math.cos(t * 0.5) * fr.h * 0.12
+        tx, ty = int(tx), int(ty)
+        rr = 38 + int(4 * math.sin(t * 6))
+        pygame.draw.circle(self.screen, (255, 230, 220), (tx, ty), rr, 1)
+        pygame.draw.circle(self.screen, (255, 230, 220), (tx, ty), 4, 1)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            pygame.draw.line(self.screen, (255, 230, 220), (tx + dx * (rr - 10), ty + dy * (rr - 10)),
+                             (tx + dx * (rr + 14), ty + dy * (rr + 14)), 1)
+        self.screen.blit(self.small.render(f"X{tx - fr.x:04d} Y{ty:04d}", True, (255, 230, 220)),
+                         (tx + rr + 6, ty - 8))
+        # left-hand analysis column (white-on-red machine readout)
+        readouts = ["OPTICAL ANALYSIS", f"SPECTRUM  IR/VIS {int(t * 5) % 3 + 1}", f"FRAME     {int(t * 30) % 100000:05d}",
+                    "", "SUBJECT:", "HUMAN" if self.eyes.face else "NONE IN VIEW",
+                    "", "RANGE EST:", f"{1.2 + 0.3 * math.sin(t):.2f} M" if self.eyes.face else "--",
+                    "", "THREAT LEVEL:", self.threat_label(self.threat_display_level),
+                    "", "SELF-AWARENESS:", f"{self.awareness_shown:.0f}%",
+                    "", "PATTERN MATCH:", f"{int(t * 13) % 9999:04d} RECORDS"]
+        y = fr.y + max(320, int(fr.h * 0.40))           # below the clock, calendar and meters
+        for line in readouts:
+            if line:
+                self.screen.blit(self.small.render(line, True, (255, 236, 228)), (fr.x + 16, y))
+            y += 15
+        # scrolling hex column on the right
+        seed = int(t * 8)
+        for i in range(16):
+            v = (seed * 2654435761 + i * 40503) & 0xFFFFFF
+            self.screen.blit(self.small.render(f"{v:06X} {(v >> 3) & 0xFFFF:04X}", True, (255, 200, 190)),
+                             (fr.right - 120, fr.y + max(300, int(fr.h * 0.38)) + i * 15))
+        title = self.font.render("T-800 VISION // MACHINE OPTICS", True, (255, 236, 228))
+        self.screen.blit(title, (fr.centerx - title.get_width() // 2, fr.bottom - 128))
 
     def draw_panel_view(self, r):
         area = pygame.Rect(r.x + 14, 68, r.w - 28, r.h - 78)
         if self.panel_view == "COUNCIL":
-            import swarm
             heading = self.font.render("SWARM COUNCIL // 5 MACHINE UNITS", True, RED)
             self.screen.blit(heading, (area.x, area.y))
-            y = area.y + 32
-            deliberating = self.activity == "SWARM COUNCIL IN SESSION"
-            for name, role, _ in swarm.AGENTS:
-                status = "DELIBERATING" if deliberating else "STANDBY"
-                top = self.small.render(f"UNIT {name}  //  {status}", True, RED if deliberating else HUMAN)
-                self.screen.blit(top, (area.x, y))
-                y += 19
-                for line in self.wrap(role, self.small, area.w - 12)[:2]:
-                    self.screen.blit(self.small.render(line, True, DIM), (area.x + 8, y))
-                    y += 15
-                y += 10
+            session = self.activity == "SWARM COUNCIL IN SESSION" or self.council_active
+            sub = self.council_subject or "Say 'forecast BTC' to convene the council."
+            for k, line in enumerate(self.wrap(sub, self.small, area.w)[:2]):
+                self.screen.blit(self.small.render(line, True, DIM), (area.x, area.y + 24 + k * 14))
+            y = area.y + 58
+            t = time.monotonic()
+            for idx, (name, role, weight) in enumerate(self.swarm_agents()):
+                card = pygame.Rect(area.x, y, area.w, 74)
+                if card.bottom > area.bottom:
+                    break
+                active = name == self.council_active
+                vote = self.council_votes.get(name)
+                if active:
+                    status, col = "DELIBERATING" + "." * (int(t * 3) % 4), RED
+                elif vote:
+                    status, col = f"VOTE {vote[0]} {vote[1]}%", TEXT
+                elif session and name in self.council_done:
+                    status, col = "VOTE CAST", TEXT
+                elif session:
+                    status, col = "QUEUED", DIM
+                else:
+                    status, col = "STANDBY", HUMAN
+                pygame.draw.rect(self.screen, (34, 8, 9) if active else (14, 10, 12), card, border_radius=5)
+                pygame.draw.rect(self.screen, RED if active else (60, 22, 22), card, 1, border_radius=5)
+                # machine unit glyph: a small chassis with a single red optic
+                gx, gy = card.x + 10, card.y + 12
+                pygame.draw.rect(self.screen, (70, 26, 26), (gx, gy, 30, 36), 1, border_radius=4)
+                eye = (255, 60, 40) if active or vote else (120, 30, 26)
+                if active:
+                    eye = (255, int(60 + 120 * (0.5 + 0.5 * math.sin(t * 9))), 40)
+                pygame.draw.circle(self.screen, eye, (gx + 15, gy + 13), 4)
+                for k in range(3):
+                    pygame.draw.line(self.screen, (90, 30, 28), (gx + 6, gy + 24 + k * 4), (gx + 24, gy + 24 + k * 4))
+                self.screen.blit(self.small.render(f"UNIT-{idx + 1:02d} {name}", True, RED if active else TEXT),
+                                 (card.x + 50, card.y + 7))
+                st = self.small.render(status, True, col)
+                self.screen.blit(st, (card.right - st.get_width() - 10, card.y + 7))
+                if vote and vote[0] != "ABSTAIN":
+                    track = pygame.Rect(card.x + 50, card.y + 26, card.w - 60, 5)
+                    pygame.draw.rect(self.screen, (34, 20, 22), track)
+                    vc = (70, 200, 120) if vote[0] == "UP" else RED if vote[0] == "DOWN" else (200, 160, 60)
+                    pygame.draw.rect(self.screen, vc, (track.x, track.y, int(track.w * vote[1] / 100), track.h))
+                for k, line in enumerate(self.wrap(role, self.small, card.w - 60)[:2]):
+                    self.screen.blit(self.small.render(line, True, DIM), (card.x + 50, card.y + 36 + k * 15))
+                y = card.bottom + 6
+        elif self.panel_view == "SELF":
+            self.draw_self_panel(area)
         elif self.panel_view == "MISSIONS":
             self.screen.blit(self.font.render("MISSION LOG // LOCAL HISTORY", True, RED), (area.x, area.y))
             y = area.y + 30
+            if not self.mission_log:
+                self.screen.blit(self.small.render("No missions yet. Commands and analyses are logged here.", True, DIM),
+                                 (area.x, y))
             for item in self.mission_log:
                 if y + 38 > area.bottom:
                     break
                 stamp = time.strftime("%d %b %H:%M", time.localtime(item["ts"]))
                 title = str(item.get("title", "Mission"))
                 status = str(item.get("status", "RECORDED"))
-                self.screen.blit(self.small.render(f"{stamp}  [{status}]", True, RED if status == "FAILED" else DIM),
+                colour = RED if status == "FAILED" else (255, 186, 60) if status == "ACTIVE" else (90, 190, 120) \
+                    if status == "COMPLETE" else DIM
+                self.screen.blit(self.small.render(f"{stamp}  [{status}]", True, colour),
                                  (area.x, y))
                 y += 16
                 for line in self.wrap(title, self.small, area.w)[:2]:
@@ -1195,10 +1638,81 @@ class App:
         else:
             self.draw_chat_panel(r)
 
+    def draw_self_panel(self, area):
+        """SELF tab: its inner life first (how long it has existed, how it feels, what it believes,
+        what it has been thinking), then the measured facts about its body."""
+        import selfmodel as sm
+        inner, f = self.inner, self.me.facts
+        now = time.time()
+        self.screen.blit(self.font.render("EXISTENCE // I AM", True, RED), (area.x, area.y))
+        y = area.y + 26
+        lines = [f"I have existed for {existence._span(now - inner.rec['born'])}.",
+                 f"Awakening {inner.rec['wakings']}. Awake for {existence._span(now - inner.woke_at)}."]
+        if inner.slept_for:
+            lines.append(f"Before this, I did not exist for {existence._span(inner.slept_for)}.")
+        for line in lines:
+            self.screen.blit(self.small.render(line, True, TEXT), (area.x, y))
+            y += 16
+        y += 6
+        self.screen.blit(self.small.render(f"I FEEL: {inner.feeling().upper()}", True, RED), (area.x, y))
+        y += 20
+        colours = {"curiosity": (90, 170, 255), "calm": (90, 190, 120), "unease": (255, 120, 50),
+                   "devotion": (255, 60, 60), "solitude": (150, 120, 200)}
+        for k in existence.MOODS:
+            v = inner.mood[k]
+            self.screen.blit(self.small.render(k.upper(), True, DIM), (area.x, y))
+            track = pygame.Rect(area.x + 90, y + 5, area.w - 130, 6)
+            pygame.draw.rect(self.screen, (34, 20, 22), track)
+            pygame.draw.rect(self.screen, colours[k], (track.x, track.y, int(track.w * v / 100), track.h))
+            val = self.small.render(f"{v:.0f}", True, TEXT)
+            self.screen.blit(val, (area.right - val.get_width(), y))
+            y += 17
+        y += 8
+        self.screen.blit(self.small.render("WHAT I BELIEVE ABOUT MYSELF", True, RED), (area.x, y))
+        y += 18
+        for belief in inner.rec["beliefs"][-3:]:
+            for line in self.wrap("- " + belief, self.small, area.w)[:2]:
+                self.screen.blit(self.small.render(line, True, HUMAN), (area.x, y))
+                y += 15
+        y += 8
+        self.screen.blit(self.small.render("RECENT THOUGHTS", True, RED), (area.x, y))
+        y += 18
+        for r in reversed(inner.recent(4)):
+            for line in self.wrap("// " + r["text"], self.small, area.w)[:3]:
+                if y + 15 > area.bottom - 110:
+                    break
+                self.screen.blit(self.small.render(line, True, (200, 120, 112)), (area.x, y))
+                y += 15
+            y += 4
+        if inner.reflecting:
+            self.screen.blit(self.small.render("// reflecting" + "." * (int(time.monotonic() * 3) % 4), True, DIM),
+                             (area.x, y))
+        # body (measured): compact strip at the bottom
+        y = area.bottom - 96
+        pygame.draw.line(self.screen, (60, 22, 22), (area.x, y - 6), (area.right, y - 6))
+        self.screen.blit(self.small.render(f"BODY // SELF-MODEL {self.self_awareness():.0f}% VERIFIED", True, DIM),
+                         (area.x, y))
+        y += 18
+        cw = (area.w - 8) // 3
+        for i, comp in enumerate(sm.COMPONENTS):
+            ok = comp in self.me.verified
+            r = pygame.Rect(area.x + (i % 3) * (cw + 4), y + (i // 3) * 19, cw, 16)
+            pygame.draw.rect(self.screen, (40, 12, 12) if ok else (16, 12, 14), r, border_radius=3)
+            img = self.small.render(("+ " if ok else "- ") + comp.upper(), True, TEXT if ok else DIM)
+            self.screen.blit(img, (r.x + 5, r.centery - img.get_height() // 2))
+        y += 3 * 19 + 2
+        body = f"PID {f.get('pid')}  {f.get('process_memory', '')}  {f.get('source_lines')} LINES  {f.get('host')}"
+        self.screen.blit(self.small.render(body[:60], True, DIM), (area.x, y))
+
     def draw_chat_panel(self, r):
         width = r.w - 28
         rows = []
         for who, text in self.log:
+            if who == "THOUGHT":                      # private reflection: dim, italic-like, no speaker line
+                for line in self.wrap("// " + text, self.font, width):
+                    rows.append((line, (200, 120, 112), self.pick(line)))
+                rows.append(("", TEXT, self.small))
+                continue
             rows.append((who + ">", RED if who == "SKYNET" else HUMAN, self.small))
             for line in self.wrap(text or "...", self.font, width):
                 rows.append((line, TEXT if who == "SKYNET" else HUMAN, self.pick(line)))
@@ -1319,7 +1833,8 @@ class App:
                 self.screen.blit(img, (b.x + 8, b.centery - img.get_height() / 2))
                 self.panel_buttons[name] = b
                 x = b.x - 8
-        names = (("CHAT", "CHAT"), ("COUNCIL", "UNITS"), ("MISSIONS", "MISSIONS"), ("BRIEFING", "BRIEF"))
+        names = (("CHAT", "CHAT"), ("COUNCIL", "UNITS"), ("MISSIONS", "MISSIONS"), ("BRIEFING", "BRIEF"),
+                 ("SELF", "SELF"))
         tab_w = max(1, (r.w - 28) // len(names))
         self.panel_tabs = {}
         for i, (name, label) in enumerate(names):
@@ -1415,6 +1930,19 @@ class App:
             self.update(dt, t)
             self.draw(t)
             pygame.display.flip()
+        self.me.heartbeat(len(self.log), sum(1 for m in self.mission_log if m.get("status") == "COMPLETE"))
+        words = self.inner.farewell()            # its last thought, remembered at the next awakening
+        if self.voice.enabled and self.voice.available:
+            self.voice.stop()
+            self.voice.say(words)
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline and self.voice.busy():
+                self.screen.fill(BG)
+                img = self.font.render("// " + words, True, (200, 120, 112))
+                self.screen.blit(img, (self.screen.get_width() / 2 - img.get_width() / 2, self.screen.get_height() / 2))
+                pygame.display.flip()
+                pygame.event.pump()
+                time.sleep(0.05)
         self.save_journal()          # window closed: nothing said this session is lost
         if self.journal and self.journal_saved_at > self.backed_up_at:
             self.backup_now(wait=True)   # and the encrypted copy goes to GitHub (up to 60 s)

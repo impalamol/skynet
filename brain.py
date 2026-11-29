@@ -140,6 +140,7 @@ class Brain:
         self.memory = memory.Memory()
         self.recall = None         # set after login: searches the encrypted conversation journal
         self.language = "auto"     # "mr" = always answer in Marathi
+        self.inner = None          # existence.Inner, set by the desktop app
         self._gpu_layers = 99      # whole model on the GPU; falls back if memory is short
 
     def _json(self, system, text, max_tokens=200):
@@ -231,6 +232,13 @@ class Brain:
                     "so if it does not answer the question.")
 
         system = SYSTEM_PROMPT + (LANG_MARATHI if self.language == "mr" else "")
+        try:                                  # measured facts about itself: uptime, process, code, senses
+            import selfmodel
+            system += selfmodel.model.prompt_block()
+            if self.inner is not None:            # its own continuous sense of existing
+                system += self.inner.prompt_block()
+        except Exception:
+            pass
         user_msg = {"role": "user", "content": user_content}
         if images:
             user_msg["images"] = images          # gemma3 vision: base64 JPEGs
