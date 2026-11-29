@@ -163,7 +163,8 @@ def indic_language(text):
 
 
 _JUNK = [
-    re.compile(r"\s*\[(?:sources?|web_?data(?:_source)?|memory_bank)\b[^\[\]]*(?:\[[^\]]*\][^\[\]]*)*\]", re.I),
+    re.compile(r"\s*\[(?:sources?|references?|citations?|web_?data(?:_source)?|memory_bank)\b[^\[\]]*"
+               r"(?:\[[^\]]*\][^\[\]]*)*(?:\]|$)", re.I),                 # also an unclosed tag at the end
     re.compile(r" ?\[\d+(?:,\s*\d+)*\]"),                              # [3] or [1, 4] citation markers
     re.compile(r"</?(?:web_data|memory_bank|past_conversations)>", re.I),
     re.compile(r"^\s*(?:analy[sz]ing[.…]*|this system (?:confirms|analy[sz]es the provided data)[.:]?)\s*",

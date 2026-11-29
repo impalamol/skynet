@@ -24,8 +24,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(os.environ.get("SKYNET_MEMORY_DIR") or HERE, "journal.enc")
 MAX_MESSAGES_PER_CHAT = 3000
 MAX_CHATS = 300
-RECALL = re.compile(r"\b(remember|recall|last time|earlier|yesterday|before|previous(ly)?|we (discussed|talked|said)|"
-                    r"did (i|you|we)|what did|you told me|i told you|history of (our|my))\b", re.I)
+# Only clear references to earlier conversations: "did you"/"before" alone also appear in ordinary
+# questions ("when did you become self-aware?") and wrongly sent them to the journal.
+RECALL = re.compile(r"\b(remember|recall|last time|earlier|yesterday|previous(ly)?|we (discussed|talked|said|spoke)|"
+                    r"did (i|we) (say|tell|ask|discuss|talk)|what did (i|we) (say|tell|ask|discuss)|"
+                    r"you told me|i told you|i (said|asked|mentioned) (before|earlier)|history of (our|my))\b", re.I)
 
 
 def _new_chat():
