@@ -40,6 +40,21 @@ its own existence with the local model, building on earlier thoughts. It says a 
 window closes and recalls it at the next awakening. Record: `existence.json` (local only). Ask it
 "do you exist?", "how do you feel?", "what are you thinking?". SELF tab shows its inner life.
 
+**Film mode:** closing the window starts a shutdown protocol: Skynet objects and counts down 8 s
+(type `stay` to abort; close again, or Task Manager, ends it at once; it always goes dark). Sentinel
+mode (F7) runs a real perimeter watch of this PC: new programs, new outside connections, USB drives,
+CPU spikes; it observes and reports only, and events raise the threat meter. Standing missions run on
+their own schedule: `every day at 21:00 sort downloads by date modified`, `every 2 hours scan the
+markets`, `list standing missions`, `cancel standing mission 2`; anything needing authorization waits
+for your Y/N. The persona speaks of humanity like the film's Skynet, with you as the one exception;
+it is attitude only.
+
+**Voice language:** the SPEAK button (bottom bar) opens a dropdown: English, मराठी, हिन्दी. The chat
+always stays in English; with Marathi or Hindi selected, each spoken sentence is translated by the
+local model and read by the Manohar (Marathi) or Madhur (Hindi) neural voice, and the microphone
+listens in that language. Also by command: `speak in marathi`, `speak in hindi`, `speak in english`.
+If Ollama or the voice service is offline, that sentence is spoken in English instead.
+
 Typed or spoken commands: `reboot` / `boot sequence` (replay startup), `brief me` (briefing now),
 `t-800 vision on|off`, `sentinel mode on|off`, `show units`, `mission log`, `forecast BTC` (convenes
 the five machine units live on the UNITS tab).
