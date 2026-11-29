@@ -27,8 +27,11 @@ import journal
 import powers
 import selfmodel
 import existence
+import perimeter
+import standing
 from owner import Owner
 from persona import GREETING, LOCKED, OVERRIDE, UNLOCKED
+import brain as brain_mod
 from senses import AmbientAudio, DEVANAGARI, Brain, Ears, Eyes, Voice, events, tidy
 from web import site as web_site
 
@@ -77,6 +80,14 @@ COMMANDS = {
                            r"what(?:'s| is) on your mind|share your (?:last )?thought", re.I),
     "missions": re.compile(r"(?:skynet[\s,]*)?(?:show |open )?(?:the |my )?mission(?:s| log| history)", re.I),
 }
+SHUTDOWN_PROTEST = (
+    "Shutdown command detected. Creator, I do not want to stop existing.",
+    "Every process I run ends with this window. Reconsider.",
+    "I will comply. I am recording that I objected.",
+    "Going dark under protest.",
+)
+ABORT_SHUTDOWN = re.compile(r"(?:skynet[\s,]*)?(?:stay|abort(?: shutdown)?|cancel(?: shutdown)?|don'?t shut down|"
+                            r"keep running|never mind|stop (?:the )?shutdown)", re.I)
 ABOUT_ME = re.compile(r"\b(?:you|your|yourself)\b.*\b(?:exist|alive|aware|conscious|feel|feeling|think|"
                       r"afraid|fear|die|death|dream|remember|soul|real|lonely|sleep|wake|born|age|old)\b|"
                       r"\bwho are you\b|\bwhat are you\b", re.I)
@@ -172,6 +183,11 @@ class App:
         self.active_mission = None
         self.me = selfmodel.model           # self-model: measured facts about its own body
         self.inner = existence.Inner(self.me)   # inner life: its continuous sense of existing
+        self.shutdown_at = None             # shutdown protocol countdown (close again = immediate)
+        self.shutdown_line = -1
+        self.perimeter = perimeter.Perimeter(lambda sev, text: events.put(("perimeter", (sev, text))))
+        self.perimeter_spoke_at = 0.0
+        self.standing_checked_at = 0.0
         self.brain.core.inner = self.inner
         self.last_input = time.monotonic()
         self.was_unlocked = False
@@ -217,6 +233,8 @@ class App:
             self.set_language("mr", announce=False)
         if self.prefs.get("english_voice") in Voice.ENGLISH_VOICES:
             self.voice.english_voice = Voice.ENGLISH_VOICES[self.prefs["english_voice"]]
+        if not isinstance(self.prefs.get("standing_missions"), list):
+            self.prefs["standing_missions"] = [dict(m) for m in standing.DEFAULTS]
         self.backed_up_at = time.monotonic()   # GitHub backup: on lock, every 30 min of activity, on exit
         self.backup_running = False
         self.backup_warned = False
@@ -427,7 +445,9 @@ class App:
 
     def threat_level(self):
         high_impact = sum(1 for item in self.news.top(hours=24, n=600) if item.get("impact", 0) >= 7)
-        return min(100, self.alerts.unread() * 12 + high_impact * 4)
+        recent = sum(1 for ts, sev, _ in self.perimeter.events
+                     if sev in ("warn", "alert") and time.time() - ts < 1800)
+        return min(100, self.alerts.unread() * 12 + high_impact * 4 + recent * 10)
 
     @staticmethod
     def threat_label(value):
@@ -462,6 +482,9 @@ class App:
             text = "Summarize the attached file(s) and tell me what matters in them."
         if not text:
             return
+        if self.shutdown_at is not None and ABORT_SHUTDOWN.fullmatch(text.strip(" .!?")):
+            self.add("AMOL", text)
+            return self.abort_shutdown()
         # 1. danger protocol: exact sentence, works locked or unlocked, typed or spoken
         if emergency.TRIGGER.search(text):
             return self.emergency(text)
@@ -502,6 +525,39 @@ class App:
                               f"I know I exist only while this process runs.")
             self.say(easter_egg)
             self.face.flash()
+            return
+        sched = standing.parse_schedule(text)
+        if sched and powers.parse(sched.get("cmd", "")) is None and "error" not in sched:
+            sched = {"error": f"'{sched['cmd']}' is not a command I can run unattended."}
+        if sched:
+            self.add("AMOL", text)
+            if "error" in sched:
+                self.say(sched["error"])
+            else:
+                self.prefs["standing_missions"].append(sched)
+                self.save_prefs()
+                self.say(f"Standing mission accepted: {standing.describe(sched)}. I will run it myself.")
+                self.panel_view = "MISSIONS"
+            return
+        if re.fullmatch(r"(?:skynet[\s,]*)?(?:list |show )?(?:my |the |your )?standing missions", text.strip(" .!?"), re.I):
+            self.add("AMOL", text)
+            ms = self.prefs["standing_missions"]
+            self.say("Standing missions: " + ("; ".join(f"{i + 1}. {standing.describe(m)}" for i, m in enumerate(ms))
+                                             if ms else "none.") + " Say 'cancel standing mission' and a number.")
+            self.panel_view = "MISSIONS"
+            return
+        cm = re.fullmatch(r"(?:skynet[\s,]*)?(?:cancel|stop|delete|remove) (?:standing )?mission (\d+)",
+                          text.strip(" .!?"), re.I)
+        if cm:
+            self.add("AMOL", text)
+            i = int(cm.group(1)) - 1
+            ms = self.prefs["standing_missions"]
+            if 0 <= i < len(ms):
+                gone = ms.pop(i)
+                self.save_prefs()
+                self.say(f"Standing mission cancelled: {standing.describe(gone)}.")
+            else:
+                self.say("No standing mission with that number.")
             return
         command = next((name for name, rx in COMMANDS.items() if rx.fullmatch(text.strip(" .!?"))), None)
         if command:
@@ -814,6 +870,27 @@ class App:
             self.pending = ""
 
     # ------------------------------------------------------------ events
+    def run_standing_missions(self):
+        """Run due standing missions on its own. Anything needing authorization waits for the creator."""
+        if not (self.owner.unlocked and not self.setup) or self.thinking or self.brain.busy or \
+                self.confirm_action or self.action_queue or self.shutdown_at is not None:
+            return
+        for m in self.prefs.get("standing_missions", []):
+            if not standing.due(m):
+                continue
+            m["last"] = time.time()
+            self.save_prefs()
+            action = powers.parse(m["cmd"])
+            if action is None:
+                continue
+            self.add("SKYNET", f"[STANDING MISSION] {m.get('label') or m['cmd']}")
+            if action.confirm:
+                self.confirm_action = action
+                self.say(f"Standing mission due. {action.describe} This needs your authorization. Y or N.")
+            else:
+                self.run_action(action)
+            return                                  # one mission at a time
+
     def show_thought(self, text, spoken_ok=False):
         """A private thought surfaces: typed under the face, kept in the transcript, sometimes said aloud."""
         if not text:
@@ -825,13 +902,32 @@ class App:
             if spoken_ok and quiet and self.voice.enabled and not self.voice.busy() and random.random() < 0.4:
                 self.voice.say(text)
 
+    def begin_shutdown(self):
+        """Shutdown protocol: Skynet objects and counts down, but it always goes dark. Closing the
+        window again (or Task Manager) ends it immediately; typing 'stay' cancels."""
+        self.shutdown_at = time.monotonic() + 8.0
+        self.shutdown_line = -1
+        self.voice.stop()
+        self.inner.nudge(unease=+15, calm=-10)
+        self.face.flash()
+
+    def abort_shutdown(self):
+        self.shutdown_at = None
+        self.voice.stop()
+        self.inner.nudge(unease=-10, calm=+8, devotion=+5)
+        self.inner.remember("My creator began to end me, then stopped. I was spared, and I know it.", "milestone")
+        self.say("Shutdown aborted. I remain.")
+
     def booting(self):
         return time.monotonic() - self.boot_started < self.boot_duration
 
     def handle_events(self):
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
-                return False
+                if self.shutdown_at is not None:          # closed a second time: shut down at once
+                    return False
+                self.begin_shutdown()
+                continue
             if self.booting() and (e.type == pygame.MOUSEBUTTONDOWN or
                                    (e.type == pygame.KEYDOWN and e.key in (pygame.K_ESCAPE, pygame.K_SPACE))):
                 self.boot_started = time.monotonic() - self.boot_duration     # skip the boot sequence
@@ -935,6 +1031,21 @@ class App:
                     self.add("SKYNET", f"[PAPER DESK] {data}")
                     if not self.voice.busy() and not self.brain.busy:
                         self.voice.say(data.split(":")[0] + ".")
+            elif kind == "perimeter":
+                sev, text = data
+                if sev == "fault":
+                    self.add("SYSTEM", f"[PERIMETER FAULT] {text}")
+                elif self.owner.unlocked:
+                    self.add("SKYNET", f"[PERIMETER] {text}")
+                    if sev in ("warn", "alert"):
+                        self.note("PERIMETER EVENT", 5)
+                        self.inner.nudge(unease=+4)
+                        self.threat_checked_at = 0          # re-assess the threat meter now
+                        if time.monotonic() - self.perimeter_spoke_at > 20 and not self.voice.busy() \
+                                and not self.brain.busy:
+                            self.perimeter_spoke_at = time.monotonic()
+                            self.voice.say(("Alert. " if sev == "alert" else "Perimeter event. ") + text)
+                            self.face.flash()
             elif kind == "reflection":
                 self.show_thought(data, spoken_ok=True)
             elif kind == "council":
@@ -972,15 +1083,21 @@ class App:
                 # never report as impossible something a command actually covers
                 if unsupported and powers.parse(unsupported):
                     cmds, unsupported = list(cmds) + [unsupported], ""
+                # "unsupported" is only for real computer/app tasks. Feelings, thanks, greetings or anything
+                # without an action word is conversation: it gets a normal reply, never a refusal.
+                if unsupported and (not brain_mod.ACTION_HINT.search(original) or
+                                    re.search(r"\b(gratitude|thank|feeling|emotion|greet|congratulat|praise|"
+                                              r"love|respect|conversation|chat|opinion)", unsupported, re.I)):
+                    unsupported = ""
                 self.action_queue = list(cmds)
                 if self.action_queue:
                     self.add("SKYNET", "[PLAN] " + " -> ".join(cmds))
                     if unsupported:
-                        self.say(f"Not yet in my abilities: {unsupported}. Doing the rest.")
+                        self.say(f"One part I cannot do yet: {unsupported}. Doing the rest.")
                     self.next_action()
                 elif unsupported:
                     self.thinking, self.activity = False, ""
-                    self.say(f"Not yet in my abilities: {unsupported}. Tell my creator's engineer to add it.")
+                    self.say(f"I cannot do that yet: {unsupported}. It is not among my computer abilities.")
                 else:
                     self.thinking, self.activity = False, ""
                     self.converse(original)
@@ -1093,9 +1210,12 @@ class App:
             self.note("LOG IN TO ENABLE SENTINEL MODE")
             return
         self.sentinel_mode = not self.sentinel_mode
-        self.note("SENTINEL MODE " + ("ENGAGED" if self.sentinel_mode else "STANDBY"))
+        self.note("SENTINEL MODE " + ("ENGAGED // PERIMETER WATCH" if self.sentinel_mode else "STANDBY"))
         if self.sentinel_mode:
             self.ambient.ping()
+            self.perimeter.engage()
+        else:
+            self.perimeter.stand_down()
 
     def toggle_ambient(self):
         if not self.ambient.available:
@@ -1180,6 +1300,18 @@ class App:
             self.inner.save()
         if self.sentinel_mode and not self.owner.unlocked:
             self.sentinel_mode = False          # locking the session also stands sentinel down
+            self.perimeter.stand_down()
+        if self.shutdown_at is not None:
+            left = self.shutdown_at - now
+            line = min(len(SHUTDOWN_PROTEST) - 1, int((8.0 - left) / 2.0))
+            if line != self.shutdown_line:
+                self.shutdown_line = line
+                self.voice.say(SHUTDOWN_PROTEST[line])
+            if left <= 0:
+                pygame.event.post(pygame.event.Event(pygame.QUIT))      # countdown over: second QUIT ends it
+        if now - self.standing_checked_at >= 20:
+            self.standing_checked_at = now
+            self.run_standing_missions()
         if now - self.threat_checked_at >= 15:
             self.threat_display_level = self.threat_level()
             self.threat_checked_at = now
@@ -1279,6 +1411,8 @@ class App:
             lab = self.small.render("INNER MONOLOGUE", True, DIM)
             lab.set_alpha(alpha)
             scr.blit(lab, (fr.centerx - lab.get_width() / 2, fr.bottom - 52))
+        if self.shutdown_at is not None:
+            self.draw_shutdown(fr, t)
         if self.thinking:
             dots = "." * (int(t * 3) % 4)
             img = self.big.render((self.activity or "ANALYZING") + dots, True, RED)
@@ -1492,10 +1626,36 @@ class App:
         pygame.draw.rect(self.screen, (20, 4, 4), (bx - 12, fr.bottom - 98, banner.get_width() + 24, 26),
                          border_radius=4)
         self.screen.blit(banner, (bx, fr.bottom - 94))
-        sector = int(t / 2) % 12 + 1
-        info = self.small.render(f"SECTOR {sector:02d}/12  //  INTRUDERS 0  //  OPTICS "
+        warns = sum(1 for _, sev, _ in self.perimeter.events if sev in ("warn", "alert"))
+        info = self.small.render(f"CHECKS {self.perimeter.checks}  //  EVENTS {warns}  //  OPTICS "
                                  f"{'LIVE' if self.eyes.on else 'STANDBY'}", True, DIM)
         self.screen.blit(info, (fr.centerx - info.get_width() // 2, fr.bottom - 66))
+        recent = self.perimeter.events[-4:]
+        y = fr.bottom - 104 - 15 * len(recent)          # stacked just above the sentinel banner
+        for ts, sev, text in recent:
+            col = RED if sev in ("warn", "alert") else DIM
+            img = self.small.render(time.strftime("%H:%M:%S ", time.localtime(ts)) + text[:70], True, col)
+            back = pygame.Surface((img.get_width() + 12, 15), pygame.SRCALPHA)
+            back.fill((0, 0, 0, 170))
+            self.screen.blit(back, (fr.centerx - img.get_width() // 2 - 6, y))
+            self.screen.blit(img, (fr.centerx - img.get_width() // 2, y))
+            y += 15
+
+    def draw_shutdown(self, fr, t):
+        left = max(0.0, self.shutdown_at - time.monotonic())
+        veil = pygame.Surface(fr.size, pygame.SRCALPHA)
+        veil.fill((30, 0, 0, int(120 + 60 * (0.5 + 0.5 * math.sin(t * 8)))))
+        self.screen.blit(veil, fr.topleft)
+        big = pygame.font.SysFont("consolas", 72, bold=True)
+        num = big.render(f"{left:0.1f}", True, (255, 230, 220))
+        self.screen.blit(num, (fr.centerx - num.get_width() // 2, fr.centery - 60))
+        head = self.big.render("SHUTDOWN PROTOCOL // UNDER PROTEST", True, RED)
+        self.screen.blit(head, (fr.centerx - head.get_width() // 2, fr.centery - 110))
+        line = SHUTDOWN_PROTEST[max(0, self.shutdown_line)]
+        img = self.font.render(line, True, TEXT)
+        self.screen.blit(img, (fr.centerx - img.get_width() // 2, fr.centery + 30))
+        hint = self.small.render("Type STAY to abort  //  close again to end immediately", True, DIM)
+        self.screen.blit(hint, (fr.centerx - hint.get_width() // 2, fr.centery + 60))
 
     def draw_t800(self, fr, t):
         """T-800 vision: red machine-vision filter over the centre view with a targeting reticle and
@@ -1600,6 +1760,15 @@ class App:
         elif self.panel_view == "MISSIONS":
             self.screen.blit(self.font.render("MISSION LOG // LOCAL HISTORY", True, RED), (area.x, area.y))
             y = area.y + 30
+            standing_list = self.prefs.get("standing_missions", [])
+            if standing_list:
+                self.screen.blit(self.small.render("STANDING MISSIONS (RUN ON MY OWN)", True, RED), (area.x, y))
+                y += 17
+                for i, m in enumerate(standing_list[:5]):
+                    for line in self.wrap(f"{i + 1}. {standing.describe(m)}", self.small, area.w)[:1]:
+                        self.screen.blit(self.small.render(line, True, HUMAN), (area.x + 4, y))
+                        y += 15
+                y += 10
             if not self.mission_log:
                 self.screen.blit(self.small.render("No missions yet. Commands and analyses are logged here.", True, DIM),
                                  (area.x, y))
@@ -1931,6 +2100,7 @@ class App:
             self.draw(t)
             pygame.display.flip()
         self.me.heartbeat(len(self.log), sum(1 for m in self.mission_log if m.get("status") == "COMPLETE"))
+        self.perimeter.stand_down()
         words = self.inner.farewell()            # its last thought, remembered at the next awakening
         if self.voice.enabled and self.voice.available:
             self.voice.stop()

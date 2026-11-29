@@ -67,8 +67,10 @@ def ensure_ollama():
 ROUTER = """You convert the creator's request into Skynet control commands. Reply with JSON only:
 {"commands": ["...", "..."], "unsupported": ""} with commands in the order they must run.
 Use {"commands": []} if the request is only conversation or a question that needs no action.
-If ANY part of the request cannot be expressed with the commands below, describe that part in
-"unsupported" (never drop it silently, never invent a command). Use ONLY these command forms:
+If ANY part of a TASK on the computer cannot be expressed with the commands below, describe that part
+in "unsupported" (never drop it silently, never invent a command). Messages about feelings, thanks,
+greetings, praise or conversation are NOT tasks: reply {"commands": []} with no "unsupported".
+Use ONLY these command forms:
 open downloads | open documents | open desktop | open pictures | open folder <C:\\path>
 sort <downloads|documents|desktop|pictures|C:\\path> by <date modified|name|size|type|date created> [newest first|oldest first]
 list files in <folder> by <date|size|name>
