@@ -395,6 +395,10 @@ class App:
                 if e.key == pygame.K_RETURN:
                     self.send(self.input)
                     self.input = ""
+                elif e.key == pygame.K_BACKSPACE and (e.mod & pygame.KMOD_CTRL) and (e.mod & pygame.KMOD_SHIFT):
+                    self.clear_input()                                   # Ctrl+Shift+Backspace: clear all
+                elif e.key == pygame.K_BACKSPACE and (e.mod & pygame.KMOD_CTRL):
+                    self.input = re.sub(r"\S*\s*$", "", self.input)      # Ctrl+Backspace: delete last word
                 elif e.key == pygame.K_BACKSPACE:
                     self.input = self.input[:-1]
                 elif e.key == pygame.K_ESCAPE:
@@ -414,7 +418,7 @@ class App:
                 for name, r in self.buttons.items():
                     if r.collidepoint(e.pos):
                         {"MIC": self.mic, "CAM": self.camera, "VOICE": self.toggle_voice,
-                         "NET": self.toggle_net, "SILENCE": self.silence}[name]()
+                         "NET": self.toggle_net, "SILENCE": self.silence, "CLEAR": self.clear_input}[name]()
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:   # right-click anywhere: paste
                 self.paste()
             elif e.type == pygame.MOUSEWHEEL:
@@ -524,6 +528,12 @@ class App:
     def toggle_net(self):
         self.brain.web_enabled = not self.brain.web_enabled
         self.note("NETWORK ACCESS " + ("ONLINE" if self.brain.web_enabled else "SEVERED"))
+
+    def clear_input(self):
+        """CLEAR button / Ctrl+Shift+Backspace: empty the text box."""
+        if self.input:
+            self.input = ""
+            self.note("INPUT CLEARED", 1.5)
 
     def paste(self):
         """Ctrl+V or right-click: paste from the Windows clipboard (e.g. the secret key)."""
@@ -731,9 +741,9 @@ class App:
         pygame.draw.line(self.screen, DIM, (0, r.y), (W, r.y))
         self.buttons = {}
         x = W - 12
-        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC"):
+        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC", "CLEAR"):
             label = {"MIC": "MIC F1", "CAM": "CAM F2", "VOICE": "VOICE F3", "NET": "NET F4",
-                     "SILENCE": "SILENCE ESC"}[name]
+                     "SILENCE": "SILENCE ESC", "CLEAR": "CLEAR"}[name]
             img = self.small.render(label, True, RED)
             b = pygame.Rect(0, 0, img.get_width() + 20, 32)
             b.right, b.centery = x, r.centery
