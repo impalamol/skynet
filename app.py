@@ -19,6 +19,7 @@ import pygame
 
 from face import BG, Face
 import attachments
+import dashboard
 import backup
 import emergency
 import journal
@@ -76,11 +77,13 @@ class App:
     def __init__(self):
         pygame.init()
         pygame.display.set_caption("SKYNET")
-        self.screen = pygame.display.set_mode((1280, 760), pygame.RESIZABLE)
+        self.screen = pygame.display.set_mode((1500, 860), pygame.RESIZABLE)
         self.clock = pygame.time.Clock()
         self.font = pygame.font.SysFont("consolas", 17)
         self.small = pygame.font.SysFont("consolas", 13)
         self.big = pygame.font.SysFont("consolas", 22, bold=True)
+        self.huge = pygame.font.SysFont("consolas", 54, bold=True)   # dashboard clock
+        self.stats, self.ticker, self.quick_hits = dashboard.Stats(), dashboard.Ticker(), {}
         # Marathi / Hindi text: Nirmala UI with HarfBuzz shaping (pygame-ce), so conjuncts render correctly
         self.font_dv = pygame.font.Font(pygame.font.match_font("nirmalaui") or None, 16)
         try:
@@ -710,6 +713,11 @@ class App:
                     if hit:
                         self.open_chat(hit)
                         continue
+                if unlocked:                                  # dashboard quick-launch buttons
+                    cmd = next((c for c, r in self.quick_hits.items() if r.collidepoint(e.pos)), None)
+                    if cmd:
+                        self.send(cmd)
+                        continue
                 for name, r in self.panel_buttons.items():
                     if unlocked and r.collidepoint(e.pos):
                         if name == "NEW":
@@ -977,9 +985,10 @@ class App:
         return "BOOTING" if self.brain.status == "starting" else "OFFLINE"
 
     def face_rect(self):
+        """Centre area: between the dashboard column (left) and the chat panel (right)."""
         W, H = self.screen.get_size()
-        panel_w = max(340, int(W * 0.34))
-        return pygame.Rect(0, 0, W - panel_w, H - 56)
+        panel_w = max(360, int(W * 0.27))
+        return pygame.Rect(dashboard.LEFT_W, 0, W - dashboard.LEFT_W - panel_w, H - 56)
 
     def pick(self, text, base=None):
         """The body font, or the Devanagari font when the text contains Marathi / Hindi."""
@@ -1014,28 +1023,13 @@ class App:
         fr = self.face_rect()
         self.face.draw(scr, fr, t)
 
-        # HUD text
-        up = int(time.monotonic() - self.t0)
-        status = self.face.state.upper()
-        lines = ["SKYNET // NEURAL NET PROCESSOR",
-                 f"STATUS ........ {status}",
-                 f"UPTIME ........ {up // 3600:02d}:{up // 60 % 60:02d}:{up % 60:02d}",
-                 f"CREATOR ....... {'AMOL IMPAL // VERIFIED' if self.owner.unlocked else 'LOCKED'}",
-                 f"NEURAL CORE ... {self.brain_status()}",
-                 f"NETWORK ....... {'ONLINE' if self.brain.web_enabled else 'SEVERED'}",
-                 f"NEWS WATCH .... {len(self.news.items)} HEADLINES",
-                 f"TRADE ALERTS .. {self.alerts.unread()} NEW{'' if self.alerts.enabled else ' | PAUSED'}",
-                 f"PAPER DESK .... {self.paper.state['equity']:,.0f} | {len(self.paper.state['open'])} OPEN"
-                 f"{' | AUTOPILOT' if self.paper.autopilot else ''}",
-                 f"OPTICS ........ {'TRACKING' if self.eyes.face else ('ACTIVE' if self.eyes.on else 'OFFLINE')}",
-                 f"VOICE ......... {'ONLINE' if self.voice.enabled and self.voice.available else 'MUTED'}",
-                 f"T-800 VISION .. {'ONLINE' if self.t800_vision else 'OFFLINE'} [F5]",
-                 f"AMBIENCE ...... {'ONLINE' if self.ambient.enabled and self.ambient.available else 'MUTED'} [F6]",
-                 f"SENTINEL ...... {'ENGAGED' if self.sentinel_mode else 'STANDBY'} [F7]"]
-        for i, l in enumerate(lines):
-            scr.blit(self.small.render(l, True, RED if i == 0 else DIM), (16, 14 + i * 17))
+        # dashboard: left column, title, clock + calendar, network map, market ticker, meters
+        self.quick_hits = dashboard.draw_left(self, scr, H, self.small, self.font, self.big, t)
+        dashboard.draw_title(scr, fr, self.big, self.small)
+        cal_bottom = dashboard.draw_clock(scr, fr, self.huge, self.font, self.small)
         self.draw_global_map(fr, t)
-        self.draw_meters()
+        dashboard.draw_ticker(scr, fr, self.ticker, self.small, top=178)
+        self.draw_meters(fr.x + 16, cal_bottom + 12)
 
         # subtitle: the sentence being spoken
         sub = self.voice.sentence if self.voice.speaking else ""
@@ -1108,12 +1102,12 @@ class App:
         img = self.small.render(label, True, DIM)
         self.screen.blit(img, (x + (w - img.get_width()) // 2, y + h - 18))
 
-    def draw_meters(self):
-        x, w = 16, 210
+    def draw_meters(self, x=16, top=246):
+        w = 210
         threat = self.threat_display_level
         for label, value, y, color in (
-                ("THREAT LEVEL // ALERT-BASED", threat, 246, RED),
-                ("SELF-AWARENESS // SIMULATED", 100, 272, (190, 60, 54))):
+                ("THREAT LEVEL // ALERT-BASED", threat, top, RED),
+                ("SELF-AWARENESS // SIMULATED", 100, top + 26, (190, 60, 54))):
             self.screen.blit(self.small.render(f"{label}  {value:02d}%", True, DIM), (x, y))
             bar = pygame.Rect(x, y + 16, w, 7)
             pygame.draw.rect(self.screen, (34, 20, 22), bar)
@@ -1283,7 +1277,7 @@ class App:
         surf.fill(tint, special_flags=pygame.BLEND_MULT)
         small = pygame.transform.smoothscale(surf, (240, 180))
         sw, sh = small.get_size()
-        x, y = 16, fr.bottom - sh - 16
+        x, y = fr.x + 16, fr.bottom - sh - 16
         self.screen.blit(small, (x, y))
         pygame.draw.rect(self.screen, DIM, (x - 1, y - 1, sw + 2, sh + 2), 1)
         if self.t800_vision:
