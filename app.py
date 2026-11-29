@@ -16,6 +16,7 @@ import time
 import pygame
 
 from face import BG, Face
+import attachments
 import backup
 import emergency
 import journal
@@ -115,6 +116,8 @@ class App:
         self.backup_warned = False
         self.confirm_action = None   # a system action waiting for the creator's Y/N
         self.action_queue = []       # commands planned from one free-form request, run in order
+        self.attachments = []        # files (or long pasted text) waiting to go with the next message
+        self.chip_rects = []
         self.sidebar = False         # chat history sidebar
         self.chat_rows = []          # (rect, chat_id) of sidebar entries, for clicks
         self.panel_buttons = {}      # NEW CHAT / CHATS on the transcript panel
@@ -270,6 +273,8 @@ class App:
 
     def send(self, text, spoken=False):
         text = text.strip()
+        if not text and self.attachments and self.owner.unlocked and not self.setup:
+            text = "Summarize the attached file(s) and tell me what matters in them."
         if not text:
             return
         # 1. danger protocol: exact sentence, works locked or unlocked, typed or spoken
@@ -366,6 +371,11 @@ class App:
         if self.brain.busy:
             return
         self.voice.stop()
+        if self.attachments:                       # files go straight to the brain with the message
+            files, self.attachments = self.attachments, []
+            self.add("AMOL", "[FILES: " + ", ".join(f["name"] for f in files) + "]\n" + text)
+            self.converse(text, files)
+            return
         self.add("AMOL", text)
         action = powers.parse(text)
         if action:
@@ -401,12 +411,45 @@ class App:
         self.thinking = False
         self.activity = ""
 
-    def converse(self, text):
+    def converse(self, text, files=None):
         self.add("SKYNET", "")
         self.pending = ""
         self.thinking = True
-        self.activity = ""
-        self.brain.ask(text)
+        self.activity = "READING FILES" if files else ""
+        self.brain.ask(text, files=files)
+
+    # ------------------------------------------------------------ attachments
+    def attach_paths(self, paths):
+        if not (self.owner.unlocked and not self.setup):
+            self.note("LOG IN TO ATTACH FILES")
+            return
+        for p in paths:
+            try:
+                att = attachments.load(p)
+                self.attachments.append(att)
+                self.note(f"ATTACHED {attachments.label(att)}", 3)
+            except Exception as e:
+                self.add("SYSTEM", f"[FILE REJECTED] {str(e)[:160]}")
+
+    def pick_files(self):
+        """ATTACH button / Ctrl+O: the standard Windows file picker."""
+        if not (self.owner.unlocked and not self.setup):
+            self.note("LOG IN TO ATTACH FILES")
+            return
+        try:
+            import tkinter
+            from tkinter import filedialog
+            root = tkinter.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            paths = filedialog.askopenfilenames(
+                title="Attach files for Skynet",
+                filetypes=[("Supported", "*.txt *.md *.csv *.json *.pdf *.docx *.png *.jpg *.jpeg *.webp *.py *.log"),
+                           ("All files", "*.*")])
+            root.destroy()
+        except Exception:
+            paths = ()
+        self.attach_paths(paths)
 
     def run_action(self, action):
         self.say(action.describe)
@@ -519,6 +562,9 @@ class App:
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 return False
+            if e.type == pygame.DROPFILE:                     # drag files onto the window
+                self.attach_paths([e.file])
+                continue
             if e.type == pygame.TEXTINPUT:
                 self.input += e.text
             elif e.type == pygame.KEYDOWN:
@@ -544,6 +590,8 @@ class App:
                     self.toggle_net()
                 elif e.key == pygame.K_n and (e.mod & pygame.KMOD_CTRL) and self.owner.unlocked:
                     self.new_chat()                                      # Ctrl+N: new chat
+                elif e.key == pygame.K_o and (e.mod & pygame.KMOD_CTRL):
+                    self.pick_files()                                    # Ctrl+O: attach files
                 elif e.key == pygame.K_h and (e.mod & pygame.KMOD_CTRL) and self.owner.unlocked:
                     self.sidebar = not self.sidebar                      # Ctrl+H: chat history
                 elif e.key == pygame.K_v and (e.mod & pygame.KMOD_CTRL):
@@ -561,7 +609,13 @@ class App:
                 for name, r in self.buttons.items():
                     if r.collidepoint(e.pos):
                         {"MIC": self.mic, "CAM": self.camera, "VOICE": self.toggle_voice,
-                         "NET": self.toggle_net, "SILENCE": self.silence, "CLEAR": self.clear_input}[name]()
+                         "NET": self.toggle_net, "SILENCE": self.silence, "CLEAR": self.clear_input,
+                         "ATTACH": self.pick_files}[name]()
+                for r, i in self.chip_rects:                  # click a file chip to remove it
+                    if r.collidepoint(e.pos) and i < len(self.attachments):
+                        removed = self.attachments.pop(i)
+                        self.note(f"REMOVED {removed['name']}", 2)
+                        break
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:   # right-click anywhere: paste
                 self.paste()
             elif e.type == pygame.MOUSEWHEEL:
@@ -621,6 +675,9 @@ class App:
                 self.voice.say(data.split("\n")[0])
                 if self.action_queue:
                     self.next_action()
+            elif kind == "files":
+                self.activity = "READING FILES"
+                self.log[-1][1] = "[READING] " + "; ".join(data) + "\n\n"
             elif kind == "search":
                 self.activity = "ACCESSING NETWORK"
                 self.log[-1][1] = f"[NETWORK QUERY] {data}\n"
@@ -720,6 +777,10 @@ class App:
         text = read_clipboard()
         if not text:
             self.note("CLIPBOARD EMPTY")
+            return
+        if self.owner.unlocked and not self.setup and len(text) > attachments.PASTE_LIMIT:
+            self.attachments.append(attachments.from_paste(text))   # long text becomes a file, not a flood
+            self.note(f"LONG TEXT ATTACHED AS A FILE ({len(text):,} CHARS)", 3)
             return
         text = " ".join(text.split())               # copied keys often carry a trailing newline
         if self.setup or not self.owner.unlocked:   # password / key fields: never echo, just confirm
@@ -963,15 +1024,35 @@ class App:
         for i, (l, col, f) in enumerate(rows[start:start + visible]):
             self.screen.blit(f.render(l, True, col), (r.x + 14, 36 + i * lh))
 
+    def draw_chips(self, y):
+        """Attached files waiting to be sent, as chips above the input box. Click a chip to remove it."""
+        self.chip_rects = []
+        x = 12
+        for i, att in enumerate(self.attachments):
+            text = f"[FILE] {attachments.label(att)}  x"
+            img = self.pick(text, self.small).render(text, True, TEXT)
+            r = pygame.Rect(x, y, img.get_width() + 16, 22)
+            if r.right > self.screen.get_width() - 12:
+                break
+            pygame.draw.rect(self.screen, (30, 10, 10), r, border_radius=4)
+            pygame.draw.rect(self.screen, RED, r, 1, border_radius=4)
+            self.screen.blit(img, (r.x + 8, r.centery - img.get_height() / 2))
+            self.chip_rects.append((r, i))
+            x = r.right + 8
+
     def draw_input(self, W, H):
         r = pygame.Rect(0, H - 56, W, 56)
+        if self.attachments:
+            self.draw_chips(r.y - 28)
+        else:
+            self.chip_rects = []
         pygame.draw.rect(self.screen, PANEL, r)
         pygame.draw.line(self.screen, DIM, (0, r.y), (W, r.y))
         self.buttons = {}
         x = W - 12
-        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC", "CLEAR"):
+        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC", "CLEAR", "ATTACH"):
             label = {"MIC": "MIC F1", "CAM": "CAM F2", "VOICE": "VOICE F3", "NET": "NET F4",
-                     "SILENCE": "SILENCE ESC", "CLEAR": "CLEAR"}[name]
+                     "SILENCE": "SILENCE ESC", "CLEAR": "CLEAR", "ATTACH": "ATTACH"}[name]
             img = self.small.render(label, True, RED)
             b = pygame.Rect(0, 0, img.get_width() + 20, 32)
             b.right, b.centery = x, r.centery

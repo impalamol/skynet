@@ -41,17 +41,17 @@ class Brain:
         if err:
             events.put(("error_boot", err))
 
-    def ask(self, text, page=None):
+    def ask(self, text, page=None, files=None):
         if self.busy:
             return
         self.busy = True
         self._cancel.clear()
-        threading.Thread(target=self._run, args=(text, page), daemon=True).start()
+        threading.Thread(target=self._run, args=(text, page, files), daemon=True).start()
 
     def cancel(self):
         self._cancel.set()
 
-    def _run(self, text, page=None):
+    def _run(self, text, page=None, files=None):
         try:
             if self.status != "online":
                 err = brain_mod.ensure_ollama()
@@ -59,7 +59,7 @@ class Brain:
                     events.put(("error", f"Neural core offline. {err}"))
                     return
                 self.status = "online"
-            for kind, data in self.core.think(text, cancelled=self._cancel.is_set, page=page):
+            for kind, data in self.core.think(text, cancelled=self._cancel.is_set, page=page, files=files):
                 events.put((kind, data))
             events.put(("done", None))
         except brain_mod.BrainError as e:
@@ -116,8 +116,9 @@ def tidy(text):
     """Remove citation clutter, leaked tags and filler openers a small model sometimes adds."""
     for rx in _JUNK:
         text = rx.sub("", text)
-    if len(text) < 400:   # short answers never need report labels; the model adds them out of habit
-        text = re.sub(r"\s*\[(?:DIRECTIVE RECEIVED|ANALYSIS|THREAT ASSESSMENT|OPTIMAL PATH)\]\s*", " ", text)
+    # report labels: the model adds them out of habit even when nobody asked for a report
+    text = re.sub(r"\s*\[(?:DIRECTIVE RECEIVED|ANALYSIS|THREAT ASSESSMENT|OPTIMAL PATH)\]\s*",
+                  " " if len(text) < 400 else "\n", text)
     return re.sub(r"[ \t]{2,}", " ", re.sub(r"\n{3,}", "\n\n", text)).strip()
 
 

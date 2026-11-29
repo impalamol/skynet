@@ -125,17 +125,26 @@ class Brain:
         except Exception:
             return []
 
-    def think(self, text, cancelled=lambda: False, page=None):
+    def think(self, text, cancelled=lambda: False, page=None, files=None):
         """Generator of (kind, data): ('search', query), ('sources', results), ('delta', text).
 
-        `page` is browser page text to analyze instead of searching memory or the web."""
+        `page` is browser page text to analyze instead of searching memory or the web.
+        `files` are attachments (see attachments.py): their text joins the prompt, images go to vision."""
         user_content = text
+        images = []
         past = ""
-        if self.recall and not page:
+        if files:
+            import attachments
+            body, images = attachments.build(text, files)
+            yield ("files", [attachments.label(f) for f in files])
+            user_content = f"{text}\n\n{body}"
+        elif self.recall and not page:
             import journal
             if journal.RECALL.search(text):
                 past = self.recall(text)
-        if past:
+        if files:
+            pass        # attached files are the context; no memory, trading-archive or web lookup may replace them
+        elif past:
             yield ("memory", None)
             user_content = (
                 f"{text}\n\n<past_conversations>\n{past}\n</past_conversations>\n"
@@ -178,14 +187,18 @@ class Brain:
                     "so if it does not answer the question.")
 
         system = SYSTEM_PROMPT + (LANG_MARATHI if self.language == "mr" else "")
-        messages = [{"role": "system", "content": system}] + self.history + \
-                   [{"role": "user", "content": user_content}]
+        user_msg = {"role": "user", "content": user_content}
+        if images:
+            user_msg["images"] = images          # gemma3 vision: base64 JPEGs
+        messages = [{"role": "system", "content": system}] + self.history + [user_msg]
         answer = []
         for delta in self._chat(messages, cancelled):
             answer.append(delta)
             yield ("delta", delta)
         if not cancelled():
-            self.history += [{"role": "user", "content": text},
+            # context keeps only file NAMES, not their contents (the next message would overflow otherwise)
+            noted = text + (f"\n[attached: {', '.join(f['name'] for f in files)}]" if files else "")
+            self.history += [{"role": "user", "content": noted},
                              {"role": "assistant", "content": "".join(answer)}]
             self.history = self.history[-HISTORY_TURNS * 2:]
 
