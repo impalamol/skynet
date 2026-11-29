@@ -12,3 +12,6 @@ journal.enc
 journal.enc.tmp
 prefs.json
 alerts.json
+
+# Office temporary lock files
+~$*
