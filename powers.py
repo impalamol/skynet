@@ -583,6 +583,10 @@ def parse(text):
             return Action(f"Opening {name}.", _browse(url))
         if os.path.exists(os.path.expandvars(os.path.expanduser(name.strip('"')))):
             return Action(f"Opening {name}.", _open(os.path.expandvars(os.path.expanduser(name.strip('"')))))
+        # A sentence ("youtube and find mohini and play it") is not an app name: let the interpreter
+        # split it into steps. Only a short, plain name is tried as a program.
+        if len(name.split()) > 2 or re.search(r"\b(and|then|play|find|search|click|type|go|show|it)\b|,", key):
+            return None
         return Action(f"Launching {name}.", _open(name))
 
     m = re.fullmatch(r"(?:list|show)\s+(?:the\s+)?(?:files|folders|contents)\s+(?:in|of)\s+(.+)", t, flags=re.I)
