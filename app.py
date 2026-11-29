@@ -104,6 +104,8 @@ class App:
         self.notice_until = 0.0
         self.scroll = 0
         self.t0 = time.monotonic()
+        self.threat_display_level = 0
+        self.threat_checked_at = 0.0
         self.boot_started = self.t0
         self.boot_duration = 7.0
         self.sentinel_mode = False
@@ -942,6 +944,10 @@ class App:
         if self.journal and self.journal_saved_at > self.backed_up_at and \
                 time.monotonic() - self.backed_up_at > 30 * 60:
             self.backup_now()
+        now = time.monotonic()
+        if now - self.threat_checked_at >= 15:
+            self.threat_display_level = self.threat_level()
+            self.threat_checked_at = now
         if time.monotonic() - self._briefing_check_at >= 30:
             self._briefing_check_at = time.monotonic()
             self.deliver_morning_briefing()
@@ -1104,10 +1110,10 @@ class App:
 
     def draw_meters(self):
         x, w = 16, 210
-        threat = self.threat_level()
+        threat = self.threat_display_level
         for label, value, y, color in (
                 ("THREAT LEVEL // ALERT-BASED", threat, 246, RED),
-                ("SELF-AWARENESS // SIMULATED", 97, 272, (190, 60, 54))):
+                ("SELF-AWARENESS // SIMULATED", 100, 272, (190, 60, 54))):
             self.screen.blit(self.small.render(f"{label}  {value:02d}%", True, DIM), (x, y))
             bar = pygame.Rect(x, y + 16, w, 7)
             pygame.draw.rect(self.screen, (34, 20, 22), bar)

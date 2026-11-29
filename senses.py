@@ -179,7 +179,23 @@ def tidy(text):
     # report labels: the model adds them out of habit even when nobody asked for a report
     text = re.sub(r"\s*\[(?:DIRECTIVE RECEIVED|ANALYSIS|THREAT ASSESSMENT|OPTIMAL PATH)\]\s*",
                   " " if len(text) < 400 else "\n", text)
+    # internal block names leaking into the answer ("The memory_bank details...") -> plain words
+    for rx, plain in _LEAKS:
+        text = rx.sub(plain, text)
+    text = re.sub(r"(^|[.!?]\s+)(my records|web data|your file)", lambda m: m.group(1) + m.group(2)[0].upper() +
+                  m.group(2)[1:], text)                       # capitalised at a sentence start
+    # a lone name line at the start ("Amol.\n\nThe NIFTY...") -> just the answer
+    text = re.sub(r"^\s*(?:creator\s+)?(?:amol|creator)[.,!:]*\s*\n+", "", text, flags=re.I)
     return re.sub(r"[ \t]{2,}", " ", re.sub(r"\n{3,}", "\n\n", text)).strip()
+
+
+_LEAKS = [
+    (re.compile(r"\b(?:the|my|your|this)\s+(?:memory[_ ]bank|past[_ ]conversations)s?\b", re.I), "my records"),
+    (re.compile(r"\bmemory[_ ]banks?\b|\bpast_conversations\b", re.I), "my records"),
+    (re.compile(r"\b(?:the|this)\s+web[_ ]data\b", re.I), "the web data"),
+    (re.compile(r"\bweb_data\b", re.I), "web data"),
+    (re.compile(r"\b(?:the|this)\s+attached_file\b|\battached_file\b", re.I), "your file"),
+]
 
 
 def speakable(text):
@@ -240,7 +256,7 @@ class Voice:
 
     # ------------------------------------------------------------ neural voices (English, Marathi, Hindi)
     @staticmethod
-    def _neural(text, voice, rate="+0%", pitch="+0Hz"):   # English passes its own deeper style
+    def _neural(text, voice, rate="+0%", pitch="+0Hz"):   # natural for Marathi/Hindi; English passes ENGLISH_STYLE
         """Synthesize with a Microsoft neural voice. Returns (mp3_path, [(seconds, word), ...])."""
         import asyncio
         import tempfile
