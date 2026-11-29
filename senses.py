@@ -4,6 +4,8 @@ Each runs on its own thread. Results come back to the window through a queue,
 so pygame is only ever touched from the main thread.
 """
 
+import array
+import math
 import os
 import queue
 import re
@@ -68,6 +70,63 @@ class Brain:
             events.put(("error", f"Internal fault: {type(e).__name__}: {e}"))
         finally:
             self.busy = False
+
+
+# ================================================================ ambient audio
+class AmbientAudio:
+    """Low-volume local ambience and scanner tones for the desktop HUD."""
+
+    SAMPLE_RATE = 22050
+
+    def __init__(self):
+        import pygame
+
+        self.enabled = True
+        self.available = True
+        self.error = ""
+        self._next_scan = 0.0
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.init(frequency=self.SAMPLE_RATE, size=-16, channels=1, buffer=512)
+            self.sample_rate, sample_format, self.channels = pygame.mixer.get_init()
+            if sample_format != -16:
+                raise pygame.error("ambient audio requires a signed 16-bit mixer")
+            pygame.mixer.set_num_channels(max(8, pygame.mixer.get_num_channels()))
+            self._hum = pygame.mixer.Sound(buffer=self._samples(
+                1.0, lambda t: 1800 * math.sin(2 * math.pi * 48 * t) +
+                900 * math.sin(2 * math.pi * 64 * t)))
+            self._hum.set_volume(0.18)
+            self._beep = pygame.mixer.Sound(buffer=self._samples(
+                0.12, lambda t: 5200 * math.sin(2 * math.pi * (820 - 240 * t) * t) *
+                min(1.0, t * 80) * max(0.0, (0.12 - t) * 28)))
+            self._beep.set_volume(0.24)
+            self._hum_channel = pygame.mixer.Channel(4)
+            self._scan_channel = pygame.mixer.Channel(5)
+            self._hum_channel.play(self._hum, loops=-1)
+        except pygame.error as exc:
+            self.available = False
+            self.error = f"Ambient audio unavailable: {exc}"
+
+    def _samples(self, seconds, sample):
+        frames = array.array("h")
+        for i in range(int(self.sample_rate * seconds)):
+            value = int(max(-32767, min(32767, sample(i / self.sample_rate))))
+            frames.extend([value] * self.channels)
+        return frames.tobytes()
+
+    def update(self, thinking=False, sentinel=False):
+        if not self.available:
+            return
+        if not self.enabled:
+            self._hum_channel.stop()
+            self._scan_channel.stop()
+            return
+        if not self._hum_channel.get_busy():
+            self._hum_channel.play(self._hum, loops=-1)
+        now = time.monotonic()
+        if (thinking or sentinel) and now >= self._next_scan:
+            self._scan_channel.play(self._beep)
+            self._next_scan = now + (3.0 if thinking else 7.5)
 
 
 # ================================================================ voice
@@ -142,7 +201,7 @@ class Voice:
     language = "auto"   # "auto" follows the script of each sentence; "mr" forces Marathi for Devanagari
     # English: natural neural voice, a little slower and deeper for Skynet. "offline" = Windows SAPI.
     english_voice = "en-US-ChristopherNeural"
-    ENGLISH_STYLE = {"rate": "-6%", "pitch": "-8Hz"}
+    ENGLISH_STYLE = {"rate": "-10%", "pitch": "-18Hz"}
     ENGLISH_VOICES = {
         "christopher": "en-US-ChristopherNeural", "andrew": "en-US-AndrewNeural", "guy": "en-US-GuyNeural",
         "eric": "en-US-EricNeural", "brian": "en-US-BrianNeural", "roger": "en-US-RogerNeural",
@@ -180,7 +239,7 @@ class Voice:
 
     # ------------------------------------------------------------ neural voices (English, Marathi, Hindi)
     @staticmethod
-    def _neural(text, voice, rate="+0%", pitch="+0Hz"):
+    def _neural(text, voice, rate="+0%", pitch="+0Hz"):   # English passes its own deeper style
         """Synthesize with a Microsoft neural voice. Returns (mp3_path, [(seconds, word), ...])."""
         import asyncio
         import tempfile
@@ -279,7 +338,7 @@ class Voice:
                 if re.search(r"david|mark|guy|george|ravi|male", tokens.Item(i).GetDescription(), re.I):
                     sp.Voice = tokens.Item(i)
                     break
-            sp.Rate = -1                # slightly slower: colder, clearer
+            sp.Rate = -2                # slower delivery gives the offline voice a heavier cadence
         except Exception:
             pass
 

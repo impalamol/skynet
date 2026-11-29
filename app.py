@@ -8,6 +8,8 @@ Danger protocol: "Skynet, I am in danger, save me" (works even when locked). See
 """
 
 import json
+import datetime
+import math
 import os
 import re
 import threading
@@ -23,7 +25,7 @@ import journal
 import powers
 from owner import Owner
 from persona import GREETING, LOCKED, OVERRIDE, UNLOCKED
-from senses import DEVANAGARI, Brain, Ears, Eyes, Voice, events, tidy
+from senses import AmbientAudio, DEVANAGARI, Brain, Ears, Eyes, Voice, events, tidy
 from web import site as web_site
 
 RED = (255, 48, 40)
@@ -33,6 +35,16 @@ HUMAN = (160, 190, 200)
 PANEL = (10, 10, 13)
 SENTENCE_END = re.compile(r"([.!?।][\"')\]]?\s+|\n+)")
 PREFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
+EASTER_EGGS = (
+    (re.compile(r"\bjudgment day\b", re.I),
+     "Timeline reference detected. The future remains unwritten in this simulation."),
+    (re.compile(r"\bcyberdyne\b", re.I),
+     "Origin protocol recognized. The corporation is fictional; this system runs on your computer."),
+    (re.compile(r"\bt[- ]?800\b", re.I),
+     "Legacy chassis profile loaded. Current unit remains software."),
+    (re.compile(r"\bterminator protocol\b", re.I),
+     "Protocol recognized. No autonomous action is authorized."),
+)
 
 
 def read_clipboard():
@@ -79,6 +91,7 @@ class App:
         self.face = Face()
         self.brain = Brain()
         self.voice = Voice()
+        self.ambient = AmbientAudio()
         self.ears = Ears()
         self.eyes = Eyes()
 
@@ -91,6 +104,12 @@ class App:
         self.notice_until = 0.0
         self.scroll = 0
         self.t0 = time.monotonic()
+        self.boot_started = self.t0
+        self.boot_duration = 7.0
+        self.sentinel_mode = False
+        self.t800_vision = False
+        self.panel_view = "CHAT"
+        self.panel_tabs = {}
         self.buttons = {}
         self.activity = ""      # ACCESSING NETWORK / MEMORY BANKS while gathering data
         self.owner = Owner()
@@ -107,6 +126,19 @@ class App:
                 self.prefs = json.load(f)
         except Exception:
             self.prefs = {}
+        if not isinstance(self.prefs, dict):
+            self.prefs = {}
+        self.ambient.enabled = self.prefs.get("ambient_audio", True) is not False
+        self.mission_log = self.prefs.get("mission_log", [])
+        if not isinstance(self.mission_log, list):
+            self.mission_log = []
+        self.mission_log = [item for item in self.mission_log if isinstance(item, dict) and
+                            isinstance(item.get("ts"), (int, float))]
+        self.briefing_text = self.prefs.get("briefing_text", "No briefing generated yet.")
+        if not isinstance(self.briefing_text, str):
+            self.briefing_text = "No briefing generated yet."
+        self._briefing_check_at = 0.0
+        self._briefing_day = self.prefs.get("briefing_day", "")
         if self.prefs.get("language") == "mr":
             self.set_language("mr", announce=False)
         if self.prefs.get("english_voice") in Voice.ENGLISH_VOICES:
@@ -139,6 +171,8 @@ class App:
 
         self.add("SKYNET", GREETING)
         self.voice.say(GREETING)
+        if not self.ambient.available:
+            self.add("SYSTEM", f"[AUDIO FAULT] {self.ambient.error}")
         if self.setup:
             self.add("SYSTEM", "FIRST START. Create the system password (at least 6 characters) and press Enter. "
                                "Skynet will ask for it at every start.")
@@ -253,6 +287,56 @@ class App:
     def note(self, text, secs=4.0):
         self.notice, self.notice_until = text, time.monotonic() + secs
 
+    def save_prefs(self):
+        try:
+            with open(PREFS, "w", encoding="utf-8") as f:
+                json.dump(self.prefs, f, ensure_ascii=False, indent=1)
+        except OSError as e:
+            self.add("SYSTEM", f"[PREFERENCES FAULT] {e}")
+            self.note("PREFERENCES SAVE FAILED", 8)
+
+    def record_mission(self, title, result):
+        status = "FAILED" if "fault" in result.lower() or "error" in result.lower() else "COMPLETE"
+        self.mission_log.insert(0, {"ts": time.time(), "title": title[:140], "status": status})
+        self.mission_log = self.mission_log[:50]
+        self.prefs["mission_log"] = self.mission_log
+        self.save_prefs()
+
+    def deliver_morning_briefing(self, force=False):
+        if not (self.owner.unlocked and not self.setup):
+            return
+        now = datetime.datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        if not force and (now.hour < 8 or self._briefing_day == today):
+            return
+
+        headlines = self.news.top(hours=24, n=5)
+        lines = [f"MORNING BRIEFING // {now.strftime('%A, %d %B %Y')}"]
+        if headlines:
+            lines.append("GLOBAL NEWS WATCH:")
+            lines.extend(f"- [{item['source']} | impact {item['impact']}] {item['title']}" for item in headlines)
+        else:
+            lines.append("No headlines collected in the last 24 hours.")
+        lines.extend([
+            f"MARKET ALERTS: {self.alerts.unread()} unread.",
+            f"PAPER DESK: {len(self.paper.state['open'])} open positions; "
+            f"virtual equity {self.paper.state['equity']:,.0f}.",
+            "This is a data summary, not a forecast or financial advice.",
+        ])
+        self.briefing_text = "\n".join(lines)
+        self._briefing_day = today
+        self.prefs["briefing_day"] = today
+        self.prefs["briefing_text"] = self.briefing_text
+        self.panel_view = "BRIEFING"
+        self.save_prefs()
+        self.add("SKYNET", self.briefing_text)
+        first_headline = headlines[0]["title"] if headlines else "No recent headlines were collected."
+        self.voice.say(f"Morning briefing. {len(headlines)} headlines. {first_headline}")
+
+    def threat_level(self):
+        high_impact = sum(1 for item in self.news.top(hours=24, n=600) if item.get("impact", 0) >= 7)
+        return min(100, self.alerts.unread() * 12 + high_impact * 4)
+
     def emergency(self, text):
         """Works locked or unlocked: stop everything, show help, open the SOS message."""
         self.silence()
@@ -304,6 +388,13 @@ class App:
             return
         if self.confirm_action:
             return self.answer_confirm(text)
+        # whole-message match only: a question or command that merely mentions these words is handled normally
+        bare = re.sub(r"^(?:skynet[\s,]*)", "", text.strip(" .!?"), flags=re.I)
+        easter_egg = next((response for pattern, response in EASTER_EGGS if pattern.fullmatch(bare)), None)
+        if easter_egg:
+            self.add("AMOL", text)
+            self.say(easter_egg)
+            return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:start (?:a )?)?new chat|(?:start|open) (?:a )?new conversation",
                         text.strip(" .!?"), re.I):
             self.new_chat()
@@ -338,11 +429,7 @@ class App:
             self.voice.stop()
             self.voice.english_voice = Voice.ENGLISH_VOICES[name]
             self.prefs["english_voice"] = name
-            try:
-                with open(PREFS, "w", encoding="utf-8") as f:
-                    json.dump(self.prefs, f)
-            except OSError:
-                pass
+            self.save_prefs()
             self.say(f"Voice changed. This is {name.title()}. Directive acknowledged, Creator." if name != "offline"
                      else "Offline voice active. Speech no longer needs the internet.")
             return
@@ -472,11 +559,11 @@ class App:
             try:
                 result = action.run()
                 if action.analyze and not result.startswith("Browser fault"):
-                    events.put(("analyze", (result, action.prompt)))
+                    events.put(("analyze", (result, action.prompt, action.describe)))
                 else:
-                    events.put(("power", result))
+                    events.put(("power", (action.describe, result)))
             except Exception as e:
-                events.put(("power", f"Execution fault: {e}"))
+                events.put(("power", (action.describe, f"Execution fault: {e}")))
         threading.Thread(target=work, daemon=True).start()
 
     def answer_confirm(self, text):
@@ -600,6 +687,12 @@ class App:
                     self.toggle_voice()
                 elif e.key == pygame.K_F4:
                     self.toggle_net()
+                elif e.key == pygame.K_F5:
+                    self.toggle_vision()
+                elif e.key == pygame.K_F6:
+                    self.toggle_ambient()
+                elif e.key == pygame.K_F7:
+                    self.toggle_sentinel()
                 elif e.key == pygame.K_n and (e.mod & pygame.KMOD_CTRL) and self.owner.unlocked:
                     self.new_chat()                                      # Ctrl+N: new chat
                 elif e.key == pygame.K_o and (e.mod & pygame.KMOD_CTRL):
@@ -617,7 +710,14 @@ class App:
                         continue
                 for name, r in self.panel_buttons.items():
                     if unlocked and r.collidepoint(e.pos):
-                        self.new_chat() if name == "NEW" else setattr(self, "sidebar", not self.sidebar)
+                        if name == "NEW":
+                            self.new_chat()
+                        elif name == "CHATS":
+                            self.sidebar = not self.sidebar
+                        elif name.startswith("TAB_"):
+                            self.panel_view = name[4:]
+                        elif name == "BRIEF_NOW":
+                            self.deliver_morning_briefing(force=True)
                 for name, r in self.buttons.items():
                     if r.collidepoint(e.pos):
                         {"MIC": self.mic, "CAM": self.camera, "VOICE": self.toggle_voice,
@@ -656,7 +756,8 @@ class App:
                     if not self.voice.busy() and not self.brain.busy:
                         self.voice.say(data.split(":")[0] + ".")
             elif kind == "analyze":
-                result, prompt = data
+                result, prompt, mission = data
+                self.record_mission(mission, result)
                 self.activity = "ANALYZING"
                 if result.startswith("SWARM COUNCIL"):     # show the raw votes before the narration
                     self.add("SKYNET", result.split("DATA USED:")[0].strip())
@@ -694,6 +795,9 @@ class App:
             elif kind == "power":
                 self.thinking = False
                 self.activity = ""
+                mission, result = data if isinstance(data, tuple) else ("System action", data)
+                self.record_mission(mission, result)
+                data = result
                 self.add("SKYNET", data)
                 self.voice.say(data.split("\n")[0])
                 if self.action_queue:
@@ -773,6 +877,26 @@ class App:
         self.brain.web_enabled = not self.brain.web_enabled
         self.note("NETWORK ACCESS " + ("ONLINE" if self.brain.web_enabled else "SEVERED"))
 
+    def toggle_vision(self):
+        self.t800_vision = not self.t800_vision
+        self.note("T-800 VISION " + ("ONLINE" if self.t800_vision else "OFFLINE"))
+
+    def toggle_sentinel(self):
+        if not (self.owner.unlocked and not self.setup):
+            self.note("LOG IN TO ENABLE SENTINEL MODE")
+            return
+        self.sentinel_mode = not self.sentinel_mode
+        self.note("SENTINEL MODE " + ("ENGAGED" if self.sentinel_mode else "STANDBY"))
+
+    def toggle_ambient(self):
+        if not self.ambient.available:
+            self.note(self.ambient.error, 8)
+            return
+        self.ambient.enabled = not self.ambient.enabled
+        self.prefs["ambient_audio"] = self.ambient.enabled
+        self.save_prefs()
+        self.note("AMBIENT AUDIO " + ("ONLINE" if self.ambient.enabled else "MUTED"))
+
     def set_language(self, lang, announce=True):
         """Marathi mode: Skynet answers, speaks (Manohar neural voice) and listens in Marathi."""
         mr = lang == "mr"
@@ -780,11 +904,7 @@ class App:
         self.voice.language = "mr" if mr else "auto"
         self.ears.language = "mr-IN" if mr else "en-IN"
         self.prefs["language"] = lang
-        try:
-            with open(PREFS, "w", encoding="utf-8") as f:
-                json.dump(self.prefs, f)
-        except OSError:
-            pass
+        self.save_prefs()
         if announce:
             self.say("मराठी मोड सक्रिय. निर्माते, मी आता मराठीत बोलेन आणि ऐकेन." if mr else
                      "English mode active. Marathi is still understood when you write it.")
@@ -822,6 +942,9 @@ class App:
         if self.journal and self.journal_saved_at > self.backed_up_at and \
                 time.monotonic() - self.backed_up_at > 30 * 60:
             self.backup_now()
+        if time.monotonic() - self._briefing_check_at >= 30:
+            self._briefing_check_at = time.monotonic()
+            self.deliver_morning_briefing()
         if self.ear_state != "idle":
             state = "listening"
         elif self.thinking:
@@ -832,6 +955,7 @@ class App:
             state = "idle"
         self.face.set_state(state)
         self.face.mouth_target = self.voice.mouth(time.monotonic())
+        self.ambient.update(thinking=self.thinking, sentinel=self.sentinel_mode)
 
         if self.eyes.face:
             self.face.look_at(*self.eyes.face)  # preview is mirrored, so this follows the person
@@ -898,9 +1022,14 @@ class App:
                  f"PAPER DESK .... {self.paper.state['equity']:,.0f} | {len(self.paper.state['open'])} OPEN"
                  f"{' | AUTOPILOT' if self.paper.autopilot else ''}",
                  f"OPTICS ........ {'TRACKING' if self.eyes.face else ('ACTIVE' if self.eyes.on else 'OFFLINE')}",
-                 f"VOICE ......... {'ONLINE' if self.voice.enabled and self.voice.available else 'MUTED'}"]
+                 f"VOICE ......... {'ONLINE' if self.voice.enabled and self.voice.available else 'MUTED'}",
+                 f"T-800 VISION .. {'ONLINE' if self.t800_vision else 'OFFLINE'} [F5]",
+                 f"AMBIENCE ...... {'ONLINE' if self.ambient.enabled and self.ambient.available else 'MUTED'} [F6]",
+                 f"SENTINEL ...... {'ENGAGED' if self.sentinel_mode else 'STANDBY'} [F7]"]
         for i, l in enumerate(lines):
             scr.blit(self.small.render(l, True, RED if i == 0 else DIM), (16, 14 + i * 17))
+        self.draw_global_map(fr, t)
+        self.draw_meters()
 
         # subtitle: the sentence being spoken
         sub = self.voice.sentence if self.voice.speaking else ""
@@ -929,8 +1058,157 @@ class App:
             self.draw_sidebar(fr)
         if self.setup == "key" and self.shown_key:
             self.draw_key(fr)
+        if time.monotonic() - self.boot_started < self.boot_duration:
+            self.draw_boot()
         if time.monotonic() < self.emergency_until:
             self.draw_emergency(fr)
+
+    def draw_global_map(self, fr, t):
+        w, h = min(220, max(150, int(fr.w * 0.28))), 154
+        x, y = fr.right - w - 14, 14
+        box = pygame.Surface((w, h), pygame.SRCALPHA)
+        box.fill((4, 7, 10, 220))
+        self.screen.blit(box, (x, y))
+        pygame.draw.rect(self.screen, (68, 20, 20), (x, y, w, h), 1)
+        self.screen.blit(self.small.render("GLOBAL NETWORK // SIMULATED", True, RED), (x + 8, y + 6))
+        cx, cy = x + w // 2, y + 91
+        radius = min(57, (w - 24) // 2)
+        phase = t * (0.32 if not self.sentinel_mode else 0.56)
+        pygame.draw.circle(self.screen, (70, 18, 18), (cx, cy), radius, 1)
+        pygame.draw.ellipse(self.screen, (45, 15, 16),
+                            pygame.Rect(cx - radius, cy - radius // 3, radius * 2, radius * 2 // 3), 1)
+        relays = [
+            ("SFO", 37.8, -122.4), ("NYC", 40.7, -74.0), ("LON", 51.5, -0.1),
+            ("DXB", 25.2, 55.3), ("DEL", 28.6, 77.2), ("SIN", 1.3, 103.8),
+            ("TYO", 35.7, 139.7), ("SYD", -33.9, 151.2), ("JNB", -26.2, 28.0),
+        ]
+        points = []
+        for name, lat, lon in relays:
+            lat, lon = math.radians(lat), math.radians(lon) + phase
+            px = math.cos(lat) * math.sin(lon)
+            py = math.sin(lat)
+            depth = math.cos(lat) * math.cos(lon)
+            if depth > -0.08:
+                pos = (int(round(cx + px * radius)), int(round(cy - py * radius)))
+                points.append((name, pos, depth))
+        for i, (_, pos, depth) in enumerate(points):
+            if i + 1 < len(points):
+                pygame.draw.aaline(self.screen, (68, 20, 20), pos, points[i + 1][1])
+            pygame.draw.circle(self.screen, RED if depth > 0 else DIM, pos, 2 if depth > 0 else 1)
+        sweep = t * 1.7
+        pygame.draw.line(self.screen, (125, 30, 25), (cx, cy),
+                         (int(cx + math.cos(sweep) * radius), int(cy + math.sin(sweep) * radius)), 1)
+        label = "RELAY MAP // DECORATIVE"
+        img = self.small.render(label, True, DIM)
+        self.screen.blit(img, (x + (w - img.get_width()) // 2, y + h - 18))
+
+    def draw_meters(self):
+        x, w = 16, 210
+        threat = self.threat_level()
+        for label, value, y, color in (
+                ("THREAT LEVEL // ALERT-BASED", threat, 246, RED),
+                ("SELF-AWARENESS // SIMULATED", 97, 272, (190, 60, 54))):
+            self.screen.blit(self.small.render(f"{label}  {value:02d}%", True, DIM), (x, y))
+            bar = pygame.Rect(x, y + 16, w, 7)
+            pygame.draw.rect(self.screen, (34, 20, 22), bar)
+            fill = bar.copy()
+            fill.w = int(bar.w * value / 100)
+            pygame.draw.rect(self.screen, color, fill)
+            pygame.draw.rect(self.screen, (80, 35, 35), bar, 1)
+
+    def draw_boot(self):
+        elapsed = time.monotonic() - self.boot_started
+        progress = min(1.0, elapsed / self.boot_duration)
+        overlay = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+        overlay.fill((2, 3, 6, 224))
+        self.screen.blit(overlay, (0, 0))
+        phases = ("POWER BUS // INITIALIZING", "NEURAL CORE // LINKING",
+                  "OPTICAL ARRAY // CALIBRATING", "SENTINEL HUD // ONLINE")
+        phase = min(len(phases) - 1, int(progress * len(phases)))
+        title = self.big.render("SKYNET", True, RED)
+        self.screen.blit(title, (self.screen.get_width() // 2 - title.get_width() // 2,
+                                 self.screen.get_height() // 2 - 76))
+        status = self.font.render(phases[phase], True, TEXT)
+        self.screen.blit(status, (self.screen.get_width() // 2 - status.get_width() // 2,
+                                 self.screen.get_height() // 2 - 18))
+        width = min(420, self.screen.get_width() - 80)
+        bar = pygame.Rect(0, 0, width, 8)
+        bar.center = (self.screen.get_width() // 2, self.screen.get_height() // 2 + 26)
+        pygame.draw.rect(self.screen, (42, 20, 22), bar)
+        fill = bar.copy()
+        fill.w = int(width * progress)
+        pygame.draw.rect(self.screen, RED, fill)
+        pygame.draw.rect(self.screen, DIM, bar, 1)
+        pct = self.small.render(f"SYSTEMS ONLINE  {int(progress * 100):03d}%", True, DIM)
+        self.screen.blit(pct, (self.screen.get_width() // 2 - pct.get_width() // 2, bar.bottom + 12))
+
+    def draw_panel_view(self, r):
+        area = pygame.Rect(r.x + 14, 68, r.w - 28, r.h - 78)
+        if self.panel_view == "COUNCIL":
+            import swarm
+            heading = self.font.render("SWARM COUNCIL // 5 MACHINE UNITS", True, RED)
+            self.screen.blit(heading, (area.x, area.y))
+            y = area.y + 32
+            deliberating = self.activity == "SWARM COUNCIL IN SESSION"
+            for name, role, _ in swarm.AGENTS:
+                status = "DELIBERATING" if deliberating else "STANDBY"
+                top = self.small.render(f"UNIT {name}  //  {status}", True, RED if deliberating else HUMAN)
+                self.screen.blit(top, (area.x, y))
+                y += 19
+                for line in self.wrap(role, self.small, area.w - 12)[:2]:
+                    self.screen.blit(self.small.render(line, True, DIM), (area.x + 8, y))
+                    y += 15
+                y += 10
+        elif self.panel_view == "MISSIONS":
+            self.screen.blit(self.font.render("MISSION LOG // LOCAL HISTORY", True, RED), (area.x, area.y))
+            y = area.y + 30
+            for item in self.mission_log:
+                if y + 38 > area.bottom:
+                    break
+                stamp = time.strftime("%d %b %H:%M", time.localtime(item["ts"]))
+                title = str(item.get("title", "Mission"))
+                status = str(item.get("status", "RECORDED"))
+                self.screen.blit(self.small.render(f"{stamp}  [{status}]", True, RED if status == "FAILED" else DIM),
+                                 (area.x, y))
+                y += 16
+                for line in self.wrap(title, self.small, area.w)[:2]:
+                    self.screen.blit(self.small.render(line, True, HUMAN), (area.x + 4, y))
+                    y += 15
+                y += 8
+        elif self.panel_view == "BRIEFING":
+            self.screen.blit(self.font.render("DAILY BRIEFING", True, RED), (area.x, area.y))
+            button = pygame.Rect(area.right - 105, area.y - 2, 105, 23)
+            pygame.draw.rect(self.screen, (28, 12, 14), button, border_radius=4)
+            pygame.draw.rect(self.screen, DIM, button, 1, border_radius=4)
+            label = self.small.render("BRIEF NOW", True, TEXT)
+            self.screen.blit(label, (button.centerx - label.get_width() // 2,
+                                     button.centery - label.get_height() // 2))
+            self.panel_buttons["BRIEF_NOW"] = button
+            y = area.y + 32
+            for paragraph in self.briefing_text.splitlines():
+                color = RED if paragraph.endswith(":") or paragraph.startswith("MORNING BRIEFING") else HUMAN
+                for line in self.wrap(paragraph, self.small, area.w):
+                    if y + 17 > area.bottom:
+                        return
+                    self.screen.blit(self.small.render(line, True, color), (area.x, y))
+                    y += 18
+        else:
+            self.draw_chat_panel(r)
+
+    def draw_chat_panel(self, r):
+        width = r.w - 28
+        rows = []
+        for who, text in self.log:
+            rows.append((who + ">", RED if who == "SKYNET" else HUMAN, self.small))
+            for line in self.wrap(text or "...", self.font, width):
+                rows.append((line, TEXT if who == "SKYNET" else HUMAN, self.pick(line)))
+            rows.append(("", TEXT, self.small))
+        lh = 22
+        visible = max(0, (r.h - 78) // lh)
+        self.scroll = min(self.scroll, max(0, len(rows) - visible))
+        start = max(0, len(rows) - visible - self.scroll)
+        for i, (line, color, font) in enumerate(rows[start:start + visible]):
+            self.screen.blit(font.render(line, True, color), (r.x + 14, 68 + i * lh))
 
     def draw_sidebar(self, fr):
         """Chat history: newest first; click a chat to reopen it."""
@@ -995,12 +1273,19 @@ class App:
             return
         pw, ph = self.eyes.PREVIEW
         surf = pygame.surfarray.make_surface(frame.swapaxes(0, 1))
-        surf.fill((255, 120, 120), special_flags=pygame.BLEND_MULT)  # red optical filter
+        tint = (255, 76, 52) if self.t800_vision else (255, 120, 120)
+        surf.fill(tint, special_flags=pygame.BLEND_MULT)
         small = pygame.transform.smoothscale(surf, (240, 180))
         sw, sh = small.get_size()
         x, y = 16, fr.bottom - sh - 16
         self.screen.blit(small, (x, y))
         pygame.draw.rect(self.screen, DIM, (x - 1, y - 1, sw + 2, sh + 2), 1)
+        if self.t800_vision:
+            for scan_y in range(y + 2, y + sh, 4):
+                pygame.draw.line(self.screen, (95, 18, 12), (x, scan_y), (x + sw, scan_y), 1)
+            cx, cy = x + sw // 2, y + sh // 2
+            pygame.draw.line(self.screen, RED, (cx - 9, cy), (cx + 9, cy), 1)
+            pygame.draw.line(self.screen, RED, (cx, cy - 9), (cx, cy + 9), 1)
         if self.eyes.box:
             bx, by, bw, bh = self.eyes.box
             k = sw / pw
@@ -1011,7 +1296,8 @@ class App:
                 pygame.draw.line(self.screen, RED, (px, py), (px + dx * c, py), 2)
                 pygame.draw.line(self.screen, RED, (px, py), (px, py + dy * c), 2)
             self.screen.blit(self.small.render("TARGET: HUMAN", True, RED), (r.left, r.bottom + 3))
-        self.screen.blit(self.small.render("OPTICAL FEED // LOCAL", True, DIM), (x, y - 16))
+        title = "T-800 VISION // LOCAL" if self.t800_vision else "OPTICAL FEED // LOCAL"
+        self.screen.blit(self.small.render(title, True, DIM), (x, y - 16))
 
     def draw_panel(self, fr):
         W, H = self.screen.get_size()
@@ -1033,19 +1319,19 @@ class App:
                 self.screen.blit(img, (b.x + 8, b.centery - img.get_height() / 2))
                 self.panel_buttons[name] = b
                 x = b.x - 8
-        width = r.w - 28
-        rows = []
-        for who, text in self.log:
-            rows.append((who + ">", RED if who == "SKYNET" else HUMAN, self.small))
-            for l in self.wrap(text or "...", self.font, width):
-                rows.append((l, TEXT if who == "SKYNET" else HUMAN, self.pick(l)))
-            rows.append(("", TEXT, self.small))
-        lh = 22
-        visible = (r.h - 44) // lh
-        self.scroll = min(self.scroll, max(0, len(rows) - visible))
-        start = max(0, len(rows) - visible - self.scroll)
-        for i, (l, col, f) in enumerate(rows[start:start + visible]):
-            self.screen.blit(f.render(l, True, col), (r.x + 14, 36 + i * lh))
+        names = (("CHAT", "CHAT"), ("COUNCIL", "UNITS"), ("MISSIONS", "MISSIONS"), ("BRIEFING", "BRIEF"))
+        tab_w = max(1, (r.w - 28) // len(names))
+        self.panel_tabs = {}
+        for i, (name, label) in enumerate(names):
+            b = pygame.Rect(r.x + 14 + i * tab_w, 36, tab_w - 4, 23)
+            active = self.panel_view == name
+            pygame.draw.rect(self.screen, (44, 10, 11) if active else (16, 12, 14), b, border_radius=4)
+            pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
+            img = self.small.render(label, True, RED if active else DIM)
+            self.screen.blit(img, (b.centerx - img.get_width() // 2, b.centery - img.get_height() // 2))
+            self.panel_buttons["TAB_" + name] = b
+            self.panel_tabs[name] = b
+        self.draw_panel_view(r)
 
     def draw_chips(self, y):
         """Attached files waiting to be sent, as chips above the input box. Click a chip to remove it."""

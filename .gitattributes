@@ -1,0 +1,5 @@
+# Keep line endings as they are in the working tree (stops the "LF will be replaced by CRLF" warnings)
+* text=auto eol=lf
+*.docx binary
+*.png binary
+*.jpg binary
