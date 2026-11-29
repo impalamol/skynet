@@ -15,18 +15,21 @@ _SKIP_SEARCH = re.compile(
     r"^(hi|hello|hey|yo|thanks|thank you|ok|okay|bye|good (morning|night|evening)|exit skynet|boot skynet|"
     r"who are you|what are you|how are you|status|status report)\b", re.I)
 _FORCE_SEARCH = re.compile(r"^(search|google|look up|find|browse)\b[:\s]*", re.I)
-_QUESTION = re.compile(r"\?|\b(what|who|when|where|which|how|why|latest|news|today|current|price|"
-                       r"explain|tell me|compare|define|history|weather|score)\b", re.I)
+# Only time-sensitive questions need the internet; general knowledge is answered from the model itself
+# (faster, and no citation clutter).
+_CURRENT = re.compile(r"\b(latest|news|today|tonight|yesterday|this (week|month|year)|current(ly)?|right now|"
+                      r"recent(ly)?|live|price|rate|weather|forecast|score|result|won|winner|election|released?|"
+                      r"launch(ed)?|update|trending|stock|share price|20[2-3]\d)\b", re.I)
 
 
 def wants_web(text):
-    """Decide whether a message is worth a web search."""
+    """Decide whether a message needs a web search."""
     t = text.strip()
     if _FORCE_SEARCH.match(t):
         return True
     if _SKIP_SEARCH.match(t) or len(t.split()) < 3:
         return False
-    return bool(_QUESTION.search(t))
+    return bool(_CURRENT.search(t))
 
 
 def make_query(text):

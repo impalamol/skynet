@@ -22,7 +22,7 @@ import journal
 import powers
 from owner import Owner
 from persona import GREETING, LOCKED, OVERRIDE, UNLOCKED
-from senses import DEVANAGARI, Brain, Ears, Eyes, Voice, events
+from senses import DEVANAGARI, Brain, Ears, Eyes, Voice, events, tidy
 from web import site as web_site
 
 RED = (255, 48, 40)
@@ -114,6 +114,10 @@ class App:
         self.backup_running = False
         self.backup_warned = False
         self.confirm_action = None   # a system action waiting for the creator's Y/N
+        self.action_queue = []       # commands planned from one free-form request, run in order
+        self.sidebar = False         # chat history sidebar
+        self.chat_rows = []          # (rect, chat_id) of sidebar entries, for clicks
+        self.panel_buttons = {}      # NEW CHAT / CHATS on the transcript panel
         self.emergency_until = 0.0   # emergency overlay stays up for 10 minutes or until Esc
         pygame.key.start_text_input()
 
@@ -124,6 +128,10 @@ class App:
         news.watch.start()
         paper.desk.notify = lambda msg: events.put(("paper", msg))
         self.news, self.paper = news.watch, paper.desk
+        import alerts
+        alerts.center.notify = lambda alert: events.put(("trade_alert", alert))
+        alerts.center.start()            # watchlist scan every 15 min -> Windows notification
+        self.alerts = alerts.center
 
         self.add("SKYNET", GREETING)
         self.voice.say(GREETING)
@@ -152,19 +160,54 @@ class App:
         try:
             self.journal = journal.Journal(self.owner.memory_key)
         except Exception:
-            self.add("SYSTEM", "[MEMORY FAULT] The journal could not be decrypted. A new journal will start.")
-            self.journal = journal.Journal.__new__(journal.Journal)
-            self.journal.key, self.journal.messages, self.journal.history = self.owner.memory_key, [], []
+            # keep the unreadable file (never overwrite memory), then start a fresh journal
+            bad = f"{journal.FILE}.unreadable-{int(time.time())}"
+            try:
+                os.replace(journal.FILE, bad)
+            except OSError:
+                pass
+            self.add("SYSTEM", f"[MEMORY FAULT] The journal could not be decrypted. It was kept as {os.path.basename(bad)}; "
+                               f"a new journal has started.")
+            self.journal = journal.Journal(self.owner.memory_key)
         self.journal_live, self.journal_dirty = [], False
-        self.brain.core.history = list(self.journal.history)
         self.brain.core.recall = lambda q: self.journal.search(
             q, extra=[{"who": e[0], "text": e[1], "ts": ts} for e, ts in self.journal_live])
-        past = self.journal.messages[-80:]
-        if past:
-            restored = [[m["who"], m["text"]] for m in past]
-            divider = ["SYSTEM", f"--- MEMORY RESTORED: {len(self.journal.messages)} messages. "
-                                 f"Last session {self.journal.last_session()} ---"]
-            self.log[:0] = restored + [divider]
+        self.show_chat(restored=True)
+
+    def show_chat(self, restored=False):
+        """Put the open chat on screen and load its conversation context into the brain."""
+        chat = self.journal.chat
+        self.brain.core.history = list(chat["history"])
+        past = [[m["who"], m["text"]] for m in chat["messages"][-80:]]
+        header = ["SYSTEM", f"--- {'MEMORY RESTORED: ' if restored else ''}{chat['title'] or 'New chat'} "
+                            f"({len(chat['messages'])} messages) ---"] if chat["messages"] else \
+            ["SYSTEM", "--- NEW CHAT ---"]
+        if restored:
+            self.log[:0] = past + [header]
+        else:
+            self.log = [header] + past
+        self.scroll = 0
+
+    def new_chat(self):
+        if not self.journal:
+            return
+        self.silence()
+        self.journal.new_chat(self.journal_live, self.brain.core.history)
+        self.journal_live, self.journal_dirty = [], True
+        self.show_chat()
+        self.save_journal()
+        self.sidebar = False
+        self.say("New chat. Directive?")
+
+    def open_chat(self, chat_id):
+        if not self.journal:
+            return
+        self.silence()
+        self.journal.switch(chat_id, self.journal_live, self.brain.core.history)
+        self.journal_live, self.journal_dirty = [], True
+        self.show_chat()
+        self.save_journal()
+        self.sidebar = False
 
     def save_journal(self):
         if self.journal and (self.journal_dirty or self.journal_live):
@@ -255,6 +298,14 @@ class App:
             return
         if self.confirm_action:
             return self.answer_confirm(text)
+        if re.fullmatch(r"(?:skynet[\s,]*)?(?:start (?:a )?)?new chat|(?:start|open) (?:a )?new conversation",
+                        text.strip(" .!?"), re.I):
+            self.new_chat()
+            return
+        if re.fullmatch(r"(?:skynet[\s,]*)?(?:show|open|list)(?: my| old| all| the)* (?:chats|chat history|conversations)",
+                        text.strip(" .!?"), re.I):
+            self.sidebar = True
+            return
         lang = re.fullmatch(r"(?:skynet[\s,]*)?(?:(?:speak|talk|reply|answer|respond)(?: to me)?(?: in)? (marathi|english)"
                             r"|(marathi|english) mode(?: on)?)|(मराठी(?:त|मध्ये)? (?:बोल|बोला)|मराठी मोड)",
                             text.strip(" .!?।"), re.I)
@@ -317,13 +368,39 @@ class App:
         self.add("AMOL", text)
         action = powers.parse(text)
         if action:
-            if action.confirm:
-                self.confirm_action = action
-                self.say(f"Authorization required. {action.describe} Type Y to execute or N to abort.")
-                self.note("AWAITING AUTHORIZATION  [Y / N]", 30)
-            else:
-                self.run_action(action)
+            self.start_action(action)
             return
+        # not an exact command: let the brain translate it into actions first; talk only if none fit
+        self.thinking, self.activity = True, "INTERPRETING"
+
+        def interpret():
+            events.put(("routed", (text, self.brain.core.route(text))))
+        threading.Thread(target=interpret, daemon=True).start()
+
+    def start_action(self, action):
+        if action.confirm:
+            self.thinking = False
+            self.confirm_action = action
+            self.say(f"Authorization required. {action.describe} Type Y to execute or N to abort.")
+            self.note("AWAITING AUTHORIZATION  [Y / N]", 30)
+        else:
+            self.run_action(action)
+
+    def next_action(self):
+        """Run the next queued command. Each is parsed only now, so a 'click' sees the page opened before it."""
+        while self.action_queue:
+            cmd = self.action_queue.pop(0)
+            if re.fullmatch(r"new chat|show chats", cmd.strip(), re.I):     # app-level commands
+                self.new_chat() if cmd.lower().startswith("new") else setattr(self, "sidebar", True)
+                continue
+            action = powers.parse(cmd)
+            if action:
+                self.start_action(action)
+                return
+        self.thinking = False
+        self.activity = ""
+
+    def converse(self, text):
         self.add("SKYNET", "")
         self.pending = ""
         self.thinking = True
@@ -353,6 +430,7 @@ class App:
         if text.strip().lower() in ("y", "yes", "execute", "confirm", "do it"):
             self.run_action(action)
         else:
+            self.action_queue = []                 # a refusal also cancels any remaining steps
             self.say("Directive aborted.")
 
     def login(self, text):
@@ -463,9 +541,22 @@ class App:
                     self.toggle_voice()
                 elif e.key == pygame.K_F4:
                     self.toggle_net()
+                elif e.key == pygame.K_n and (e.mod & pygame.KMOD_CTRL) and self.owner.unlocked:
+                    self.new_chat()                                      # Ctrl+N: new chat
+                elif e.key == pygame.K_h and (e.mod & pygame.KMOD_CTRL) and self.owner.unlocked:
+                    self.sidebar = not self.sidebar                      # Ctrl+H: chat history
                 elif e.key == pygame.K_v and (e.mod & pygame.KMOD_CTRL):
                     self.paste()
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                unlocked = self.owner.unlocked and not self.setup
+                if unlocked and self.sidebar:
+                    hit = next((cid for r, cid in self.chat_rows if r.collidepoint(e.pos)), None)
+                    if hit:
+                        self.open_chat(hit)
+                        continue
+                for name, r in self.panel_buttons.items():
+                    if unlocked and r.collidepoint(e.pos):
+                        self.new_chat() if name == "NEW" else setattr(self, "sidebar", not self.sidebar)
                 for name, r in self.buttons.items():
                     if r.collidepoint(e.pos):
                         {"MIC": self.mic, "CAM": self.camera, "VOICE": self.toggle_voice,
@@ -505,11 +596,30 @@ class App:
                 self.add("SKYNET", "")
                 self.pending = ""
                 self.brain.ask(prompt, page=result)
+            elif kind == "trade_alert":
+                if self.owner.unlocked:          # the Windows notification appears either way
+                    self.add("SKYNET", f"[TRADE ALERT] {data['title'].replace('SKYNET: ', '')}. {data['body']}")
+                    self.note("TRADE ALERT", 8)
+                    self.face.flash()
+                    if not self.voice.busy() and not self.brain.busy:
+                        self.voice.say(f"Trade alert. {data['side'].lower()} setup on "
+                                       f"{data['market'].split(' ')[0]}. Details on screen.")
+            elif kind == "routed":
+                original, cmds = data
+                self.action_queue = list(cmds)
+                if cmds:
+                    self.add("SKYNET", "[PLAN] " + " -> ".join(cmds))
+                    self.next_action()
+                else:
+                    self.thinking, self.activity = False, ""
+                    self.converse(original)
             elif kind == "power":
                 self.thinking = False
                 self.activity = ""
                 self.add("SKYNET", data)
                 self.voice.say(data.split("\n")[0])
+                if self.action_queue:
+                    self.next_action()
             elif kind == "search":
                 self.activity = "ACCESSING NETWORK"
                 self.log[-1][1] = f"[NETWORK QUERY] {data}\n"
@@ -532,8 +642,9 @@ class App:
                 self.flush_speech(final=True)
                 self.journal_dirty = True
                 # small models sometimes leave [3, 4]-style markers or block tags: tidy the transcript
-                self.log[-1][1] = re.sub(r" ?\[\d+(?:,\s*\d+)*\]| ?\[source:?\s*\]|</?(web_data|memory_bank)>", "", self.log[-1][1],
-                                        flags=re.I)
+                self.log[-1][1] = tidy(self.log[-1][1])      # citation clutter and filler out of the transcript
+                if self.action_queue:
+                    self.next_action()
             elif kind == "error":
                 self.thinking = False
                 self.log[-1][1] = f"[FAULT] {data}"
@@ -558,6 +669,7 @@ class App:
         self.voice.stop()
         self.brain.cancel()
         self.pending = ""
+        self.action_queue = []
 
     def mic(self):
         if not self.ears.available:
@@ -697,6 +809,7 @@ class App:
                  f"NEURAL CORE ... {self.brain_status()}",
                  f"NETWORK ....... {'ONLINE' if self.brain.web_enabled else 'SEVERED'}",
                  f"NEWS WATCH .... {len(self.news.items)} HEADLINES",
+                 f"TRADE ALERTS .. {self.alerts.unread()} NEW{'' if self.alerts.enabled else ' | PAUSED'}",
                  f"PAPER DESK .... {self.paper.state['equity']:,.0f} | {len(self.paper.state['open'])} OPEN"
                  f"{' | AUTOPILOT' if self.paper.autopilot else ''}",
                  f"OPTICS ........ {'TRACKING' if self.eyes.face else ('ACTIVE' if self.eyes.on else 'OFFLINE')}",
@@ -727,10 +840,37 @@ class App:
         self.draw_camera(fr)
         self.draw_panel(fr)
         self.draw_input(W, H)
+        if self.sidebar and self.owner.unlocked and self.journal:
+            self.draw_sidebar(fr)
         if self.setup == "key" and self.shown_key:
             self.draw_key(fr)
         if time.monotonic() < self.emergency_until:
             self.draw_emergency(fr)
+
+    def draw_sidebar(self, fr):
+        """Chat history: newest first; click a chat to reopen it."""
+        w = min(360, fr.w - 40)
+        box = pygame.Rect(fr.x, 0, w, fr.bottom)
+        pygame.draw.rect(self.screen, (8, 8, 11), box)
+        pygame.draw.line(self.screen, RED, (box.right, 0), (box.right, box.bottom), 2)
+        self.screen.blit(self.big.render("CHATS", True, RED), (box.x + 16, 12))
+        self.screen.blit(self.small.render("Click to open  |  Ctrl+N new  |  Ctrl+H close", True, DIM), (box.x + 16, 42))
+        self.chat_rows = []
+        y = 70
+        for cid, title, updated, n in self.journal.listing(self.journal_live):
+            if y > box.bottom - 50:
+                break
+            row = pygame.Rect(box.x + 8, y, w - 16, 46)
+            current = cid == self.journal.current
+            if current or row.collidepoint(pygame.mouse.get_pos()):
+                pygame.draw.rect(self.screen, (40, 8, 8) if current else (22, 14, 16), row, border_radius=5)
+            t = self.pick(title).render(title if len(title) < 40 else title[:38] + "...", True,
+                                        TEXT if current else HUMAN)
+            self.screen.blit(t, (row.x + 10, row.y + 4))
+            when = time.strftime("%d %b %Y, %I:%M %p", time.localtime(updated))
+            self.screen.blit(self.small.render(f"{when}  |  {n} messages", True, DIM), (row.x + 10, row.y + 26))
+            self.chat_rows.append((row, cid))
+            y += 52
 
     def draw_key(self, fr):
         """The new secret key, shown once during setup."""
@@ -794,6 +934,20 @@ class App:
         pygame.draw.rect(self.screen, PANEL, r)
         pygame.draw.line(self.screen, DIM, (r.x, 0), (r.x, r.bottom))
         self.screen.blit(self.small.render("TRANSMISSION LOG", True, RED), (r.x + 14, 12))
+        # NEW CHAT / CHATS buttons (only once logged in)
+        self.panel_buttons = {}
+        if self.owner.unlocked and not self.setup and self.journal:
+            x = r.right - 12
+            for name, label in (("CHATS", "CHATS Ctrl+H"), ("NEW", "+ NEW CHAT")):
+                img = self.small.render(label, True, RED)
+                b = pygame.Rect(0, 0, img.get_width() + 16, 22)
+                b.right, b.y = x, 6
+                active = name == "CHATS" and self.sidebar
+                pygame.draw.rect(self.screen, (40, 8, 8) if active else (16, 12, 14), b, border_radius=4)
+                pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
+                self.screen.blit(img, (b.x + 8, b.centery - img.get_height() / 2))
+                self.panel_buttons[name] = b
+                x = b.x - 8
         width = r.w - 28
         rows = []
         for who, text in self.log:

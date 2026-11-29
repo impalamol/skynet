@@ -103,8 +103,27 @@ def indic_language(text):
     return "hi" if hi > mr else "mr"
 
 
+_JUNK = [
+    re.compile(r"\s*\[(?:sources?|web_?data(?:_source)?|memory_bank)\b[^\[\]]*(?:\[[^\]]*\][^\[\]]*)*\]", re.I),
+    re.compile(r" ?\[\d+(?:,\s*\d+)*\]"),                              # [3] or [1, 4] citation markers
+    re.compile(r"</?(?:web_data|memory_bank|past_conversations)>", re.I),
+    re.compile(r"^\s*(?:analy[sz]ing[.…]*|this system (?:confirms|analy[sz]es the provided data)[.:]?)\s*",
+               re.I | re.M),                                          # filler openers
+]
+
+
+def tidy(text):
+    """Remove citation clutter, leaked tags and filler openers a small model sometimes adds."""
+    for rx in _JUNK:
+        text = rx.sub("", text)
+    if len(text) < 400:   # short answers never need report labels; the model adds them out of habit
+        text = re.sub(r"\s*\[(?:DIRECTIVE RECEIVED|ANALYSIS|THREAT ASSESSMENT|OPTIMAL PATH)\]\s*", " ", text)
+    return re.sub(r"[ \t]{2,}", " ", re.sub(r"\n{3,}", "\n\n", text)).strip()
+
+
 def speakable(text):
     """Turn display text into something a voice reads well."""
+    text = tidy(text)
     text = re.sub(r"\[([A-Z][A-Z ]+)\]", lambda m: m.group(1).capitalize() + ".", text)
     text = re.sub(r"</?\w+>|\[\d+\]", "", text)             # stray tags or [2] markers
     text = re.sub(r"[(\[]\s*sources?:[^)\]]*[)\]]", "", text, flags=re.I)  # don't read citations aloud

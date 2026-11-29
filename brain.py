@@ -7,6 +7,7 @@ Settings (environment variables, all optional):
 """
 
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -63,6 +64,41 @@ def ensure_ollama():
     return ""
 
 
+ROUTER = """You convert the creator's request into Skynet control commands. Reply with JSON only:
+{"commands": ["...", "..."]} in the order they must run, or {"commands": []} if the request is only
+conversation or a question that needs no action. Use ONLY these command forms (fill the <...> parts):
+open <app or website>            open tradingview <symbol> on <timeframe>     open coindcx <coin>
+open <site> in <chrome|edge|firefox>
+click <button or link text>      type <value> in <field name>                  press enter | press escape | press tab
+scroll down | scroll up | go back | refresh | read the page | screenshot | close browser
+price of <coin>                  analyze <asset> on <timeframe>                forecast <asset> on <timeframe>
+news | news for india | news for forex | news for crypto
+paper buy <asset> | paper sell <asset> | paper status | start paper trading | stop paper trading | close paper <asset>
+position size account <amount> risk <percent>% stop <percent>%
+play <query> on youtube | google <query> | system status | what is the time | list files in <folder>
+show my dns | flush dns | reset dns | set dns to cloudflare | lock the pc
+show alerts | scan for setups | alerts on | alerts off | new chat | show chats
+Assets: btc, eth, sol, nifty, banknifty, reliance, usdinr, eurusd, gold and similar. Timeframes: 15m, 1h, 4h, 1d.
+Rules: never invent commands outside this list; keep the creator's own words for button and field names;
+a question like "what is RSI" or "how are you" is conversation -> {"commands": []}.
+Examples:
+"check the price of ethereum for me" -> {"commands": ["price of eth"]}
+"how is nifty looking today, analyze it" -> {"commands": ["analyze nifty on 1d"]}
+"what will bitcoin do next" -> {"commands": ["forecast btc on 4h"]}
+"buy some btc on paper" -> {"commands": ["paper buy btc"]}
+"how is my paper trading doing" -> {"commands": ["paper status"]}
+"what's happening in indian markets" -> {"commands": ["news for india"]}
+"open tradingview for bitcoin on the 4 hour chart and click indicators" -> {"commands": ["open tradingview btc on 4h", "click indicators"]}
+"go to coindcx and click on sell" -> {"commands": ["open coindcx", "click sell"]}
+"put 0.001 in the amount box" -> {"commands": ["type 0.001 in amount"]}
+"explain what a stop loss is" -> {"commands": []}"""
+
+ACTION_HINT = re.compile(r"\b(open|launch|start|stop|click|press|tap|type|enter|go to|visit|show|check|"
+                         r"analy[sz]e|forecast|predict|price|buy|sell|close|scroll|search|google|play|find|"
+                         r"read|scan|run|set|switch|navigate|screenshot|refresh|reload|lock|flush|reset|list|"
+                         r"news|paper|chart|watch)\b", re.I)
+
+
 class Brain:
     def __init__(self):
         self.history = []          # plain question/answer text, no web data
@@ -71,6 +107,23 @@ class Brain:
         self.recall = None         # set after login: searches the encrypted conversation journal
         self.language = "auto"     # "mr" = always answer in Marathi
         self._gpu_layers = 99      # whole model on the GPU; falls back if memory is short
+
+    def route(self, text):
+        """Translate a free-form request into Skynet commands (list of strings). [] = just talk."""
+        if not ACTION_HINT.search(text):
+            return []
+        body = {"model": MODEL, "stream": False, "format": "json", "keep_alive": "2h",
+                "options": {"num_ctx": CTX, "temperature": 0, "num_predict": 160},   # same ctx as chat: no model reload
+                "messages": [{"role": "system", "content": ROUTER}, {"role": "user", "content": text}]}
+        try:
+            req = urllib.request.Request(URL + "/api/chat", data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                out = json.loads(json.loads(r.read())["message"]["content"])
+            cmds = out.get("commands", []) if isinstance(out, dict) else []
+            return [str(c).strip() for c in cmds if str(c).strip()][:6]
+        except Exception:
+            return []
 
     def think(self, text, cancelled=lambda: False, page=None):
         """Generator of (kind, data): ('search', query), ('sources', results), ('delta', text).

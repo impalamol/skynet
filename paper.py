@@ -39,6 +39,32 @@ INTERVAL = "1h"
 BAR_MS = {"15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
 
 
+def is_stale(snap):
+    """True when the newest candle is old (market closed for the weekend or a holiday, or a feed gap)."""
+    bar = BAR_MS.get(snap["interval"], 3_600_000)
+    return time.time() * 1000 - snap["last_time"] > 3 * bar
+
+
+def find_setup(snap):
+    """Skynet logic v1 on one analyst snapshot. Returns a plan dict, or None when no valid setup:
+    trend-aligned, price within 0.5 ATR of the level, RSI not stretched against the trade, >= MIN_R."""
+    want = "LONG" if snap["trend"] == "UPTREND" else "SHORT" if snap["trend"] == "DOWNTREND" else None
+    plan = next((p for p in snap["plans"] if p["side"] == want), None)
+    if not plan or not snap["atr"]:
+        return None
+    price, a = snap["price"], snap["atr"]
+    if abs(price - plan["entry"]) > 0.5 * a:
+        return None
+    if (want == "LONG" and (price <= plan["stop"] or (snap["rsi"] or 50) >= 70)) or \
+       (want == "SHORT" and (price >= plan["stop"] or (snap["rsi"] or 50) <= 30)):
+        return None
+    r_live = abs(plan["target"] - price) / abs(price - plan["stop"])
+    if r_live < MIN_R:
+        return None
+    return {"side": want, "entry": price, "stop": plan["stop"], "target": plan["target"], "r": r_live,
+            "reason": f"{snap['trend'].lower()} pullback to level, {r_live:.2f}R"}
+
+
 class PaperDesk:
     def __init__(self, notify=lambda msg: None):
         self.notify = notify
@@ -166,23 +192,13 @@ class PaperDesk:
                 snap = analyst.snapshot(name, self.state["interval"])
             except Exception:
                 continue
-            if not snap.get("ok") or "CLOSED" in snap["session"]:
+            if not snap.get("ok") or "CLOSED" in snap["session"] or is_stale(snap):
                 continue
-            want = "LONG" if snap["trend"] == "UPTREND" else "SHORT" if snap["trend"] == "DOWNTREND" else None
-            plan = next((p for p in snap["plans"] if p["side"] == want), None)
-            if not plan or not snap["atr"]:
+            setup = find_setup(snap)
+            if not setup:
                 continue
-            price, a = snap["price"], snap["atr"]
-            if abs(price - plan["entry"]) > 0.5 * a:          # only near the level
-                continue
-            if (want == "LONG" and (price <= plan["stop"] or (snap["rsi"] or 50) >= 70)) or \
-               (want == "SHORT" and (price >= plan["stop"] or (snap["rsi"] or 50) <= 30)):
-                continue
-            r_live = abs(plan["target"] - price) / abs(price - plan["stop"])
-            if r_live < MIN_R:
-                continue
-            opened.append(self._open(snap, want, price, plan["stop"], plan["target"],
-                                     f"{snap['trend'].lower()} pullback to level, {r_live:.2f}R", "autopilot v1"))
+            opened.append(self._open(snap, setup["side"], setup["entry"], setup["stop"], setup["target"],
+                                     setup["reason"], "autopilot v1"))
         return "\n".join(opened) or "Scan complete. No setup met Skynet logic v1."
 
     def start(self, minutes=15):

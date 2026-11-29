@@ -162,6 +162,28 @@ def _paper_orders(low):
     return None
 
 
+def _alert_orders(low):
+    import alerts
+    c = alerts.center
+    if re.fullmatch(r"(?:show|list|open|view|check)?\s*(?:my |the |trade )*alerts?(?: list)?|any (?:new )?alerts\??", low):
+        return Action("Trade alerts.", c.listing)
+    if re.fullmatch(r"(?:scan|check) (?:for )?(?:setups|trade setups|trading plans|alerts) now|scan for setups", low):
+        def scan():
+            found = c.scan()
+            return f"Scan complete. {len(found)} new trade alert(s)." if found else \
+                "Scan complete. No new setups on open markets."
+        return Action("Scanning the watchlist for setups.", scan, activity="SCANNING MARKETS")
+    m = re.fullmatch(r"(?:trade )?alerts? (on|off)|(pause|resume|stop|start) (?:trade )?alerts", low)
+    if m:
+        on = (m.group(1) or m.group(2)) in ("on", "resume", "start")
+
+        def toggle():
+            c.enabled = on
+            return f"Trade alerts {'active' if on else 'paused'}."
+        return Action("Updating alert scanner.", toggle)
+    return None
+
+
 def _news_orders(low):
     m = re.fullmatch(r"(?:give me (?:the |a )?)?(?:global |market |latest |world )*(?:news|news briefing|briefing|headlines)"
                      r"(?: (?:for|on|about|in) (?:the )?(india|indian|forex|currency|crypto|us|american|commodities|commodity)"
@@ -192,7 +214,7 @@ def _emergency_orders(t, low):
 
 
 def _market_orders(low):
-    sizing = _sizing(low) or _paper_orders(low) or _news_orders(low)
+    sizing = _sizing(low) or _paper_orders(low) or _alert_orders(low) or _news_orders(low)
     if sizing:
         return sizing
     m = re.fullmatch(rf"(?:analy[sz]e|technical analysis (?:of|for)|ta (?:of|for)?)\s+{ASSET}"
@@ -506,10 +528,43 @@ def parse(text):
     if action:
         return action
 
-    m = re.fullmatch(r"(?:play|search(?: for)?|find)\s+(.+?)\s+on\s+youtube", low)
+    m = re.fullmatch(r"(play|search(?: for)?|find)\s+(.+?)\s+on\s+youtube", low)
     if m:
-        q = urllib.parse.quote_plus(m.group(1))
-        return Action(f"Searching YouTube for {m.group(1)}.", _browse(f"https://www.youtube.com/results?search_query={q}"))
+        query = m.group(2)
+        url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
+        if m.group(1) != "play":
+            return Action(f"Searching YouTube for {query}.", _browse(url))
+
+        def play():
+            # in Skynet's own Chrome: open the results and start the top video
+            from browser import browser
+
+            def first_video(page):
+                page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                page.bring_to_front()
+                links = page.locator("ytd-video-renderer a#video-title")
+                links.first.wait_for(state="visible", timeout=15000)
+                want = set(re.findall(r"\w+", query.lower())) - {"by", "the", "song", "video", "official"}
+                best, best_score = 0, -1
+                for i in range(min(links.count(), 10)):     # the top result is not always the song asked for
+                    title = (links.nth(i).get_attribute("title") or "").lower()
+                    words = set(re.findall(r"\w+", title))
+                    squashed = re.sub(r"\W", "", title)
+                    score = sum(1 for w in want if w in words or w in squashed)
+                    if score > best_score:
+                        best, best_score = i, score
+                link = links.nth(best)
+                title = " ".join((link.get_attribute("title") or link.inner_text()).split())
+                link.click()
+                if best_score < len(want):
+                    return f"Exact title not found on YouTube. Playing the closest match: {title}."
+                return f"Playing: {title}."
+            try:
+                return browser.call(first_video)
+            except Exception:
+                webbrowser.open(url)
+                return "Opened the YouTube results. Choose the video to play."
+        return Action(f"Playing {query} on YouTube.", play, activity="LOCATING TRACK")
     m = re.fullmatch(r"(?:google|search google for|search the web for)\s+(.+)", low)
     if m:
         q = urllib.parse.quote_plus(m.group(1))
