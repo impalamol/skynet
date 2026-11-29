@@ -113,12 +113,22 @@ def speakable(text):
 
 
 class Voice:
-    """English: offline Windows SAPI. Marathi / Hindi: Microsoft neural voices (Manohar / Madhur)
-    through the free Edge read-aloud service, prepared ahead while earlier sentences play.
-    Both report word timing for lip-sync."""
+    """Natural Microsoft neural voices through the free Edge read-aloud service: English
+    (Christopher by default), Marathi (Manohar), Hindi (Madhur). Audio is prepared ahead while
+    earlier sentences play, with word timing for lip-sync. If the service is unreachable,
+    English falls back to the offline Windows voice."""
 
     CHARS_PER_SEC = 14.0
     language = "auto"   # "auto" follows the script of each sentence; "mr" forces Marathi for Devanagari
+    # English: natural neural voice, a little slower and deeper for Skynet. "offline" = Windows SAPI.
+    english_voice = "en-US-ChristopherNeural"
+    ENGLISH_STYLE = {"rate": "-6%", "pitch": "-8Hz"}
+    ENGLISH_VOICES = {
+        "christopher": "en-US-ChristopherNeural", "andrew": "en-US-AndrewNeural", "guy": "en-US-GuyNeural",
+        "eric": "en-US-EricNeural", "brian": "en-US-BrianNeural", "roger": "en-US-RogerNeural",
+        "steffan": "en-US-SteffanNeural", "ryan": "en-GB-RyanNeural", "thomas": "en-GB-ThomasNeural",
+        "prabhat": "en-IN-PrabhatNeural", "william": "en-AU-WilliamMultilingualNeural", "offline": "offline",
+    }
 
     def __init__(self):
         self.enabled = True
@@ -142,20 +152,23 @@ class Voice:
                 lang = "mr"
             future = self._synth.submit(self._neural, text, NEURAL_VOICES[lang])
             self._q.put((self._gen, text, future))
+        elif self.english_voice != "offline":
+            future = self._synth.submit(self._neural, text, self.english_voice, **self.ENGLISH_STYLE)
+            self._q.put((self._gen, text, future))
         else:
             self._q.put((self._gen, text, None))
 
-    # ------------------------------------------------------------ neural (Marathi / Hindi)
+    # ------------------------------------------------------------ neural voices (English, Marathi, Hindi)
     @staticmethod
-    def _neural(text, voice):
-        """Synthesize with an Edge neural voice. Returns (mp3_path, [(seconds, word), ...])."""
+    def _neural(text, voice, rate="+0%", pitch="+0Hz"):
+        """Synthesize with a Microsoft neural voice. Returns (mp3_path, [(seconds, word), ...])."""
         import asyncio
         import tempfile
         import edge_tts
 
         async def go():
             audio, words = bytearray(), []
-            comm = edge_tts.Communicate(text, voice, boundary="WordBoundary")
+            comm = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch, boundary="WordBoundary")
             async for chunk in comm.stream():
                 if chunk["type"] == "audio":
                     audio += chunk["data"]

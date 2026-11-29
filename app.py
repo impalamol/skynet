@@ -108,6 +108,8 @@ class App:
             self.prefs = {}
         if self.prefs.get("language") == "mr":
             self.set_language("mr", announce=False)
+        if self.prefs.get("english_voice") in Voice.ENGLISH_VOICES:
+            self.voice.english_voice = Voice.ENGLISH_VOICES[self.prefs["english_voice"]]
         self.backed_up_at = time.monotonic()   # GitHub backup: on lock, every 30 min of activity, on exit
         self.backup_running = False
         self.backup_warned = False
@@ -260,6 +262,32 @@ class App:
             self.add("AMOL", text)
             self.set_language("mr" if (lang.group(3) or "marathi" in (lang.group(1) or lang.group(2) or "").lower())
                               else "en")
+            return
+        if re.fullmatch(r"(?:skynet[\s,]*)?(?:list|show)(?: available)? voices", text.strip(" .!?"), re.I):
+            self.add("AMOL", text)
+            names = ", ".join(n.title() for n in Voice.ENGLISH_VOICES if n != "offline")
+            current = next((n for n, v in Voice.ENGLISH_VOICES.items() if v == self.voice.english_voice), "custom")
+            self.say(f"Current voice: {current.title()}. Available: {names}. Say 'change voice to' and a name. "
+                     f"'change voice to offline' uses the Windows voice without internet.")
+            return
+        v = re.fullmatch(r"(?:skynet[\s,]*)?(?:change|switch|set|use)(?: your| the)? voice(?: to)? (\w+)",
+                         text.strip(" .!?"), re.I)
+        if v:
+            self.add("AMOL", text)
+            name = v.group(1).lower()
+            if name not in Voice.ENGLISH_VOICES:
+                self.say(f"Unknown voice {name}. Say 'list voices'.")
+                return
+            self.voice.stop()
+            self.voice.english_voice = Voice.ENGLISH_VOICES[name]
+            self.prefs["english_voice"] = name
+            try:
+                with open(PREFS, "w", encoding="utf-8") as f:
+                    json.dump(self.prefs, f)
+            except OSError:
+                pass
+            self.say(f"Voice changed. This is {name.title()}. Directive acknowledged, Creator." if name != "offline"
+                     else "Offline voice active. Speech no longer needs the internet.")
             return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:back ?up|save) (?:your |my |the )?memory(?: now| to github)?|backup now",
                         text.strip(" .!?"), re.I):
