@@ -1,7 +1,8 @@
 # Brain: a local model in Ollama (https://ollama.com), then:  ollama pull gemma3:4b
 # No API keys are needed.
-pygame>=2.6
-comtypes>=1.2          # Windows SAPI voice
+pygame-ce>=2.5          # pygame with HarfBuzz text shaping (Marathi / Hindi script)
+comtypes>=1.2          # Windows SAPI voice (English)
+edge-tts>=7.0          # Marathi / Hindi neural voices (Manohar, Madhur)
 SpeechRecognition>=3.10
 pyaudio>=0.2.14
 ddgs>=9.0

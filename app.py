@@ -7,6 +7,7 @@ Startup: system password + secret key. God protocol: "Skynet, I am your god" (un
 Danger protocol: "Skynet, I am in danger, save me" (works even when locked). See owner.py and emergency.py.
 """
 
+import json
 import os
 import re
 import threading
@@ -21,7 +22,7 @@ import journal
 import powers
 from owner import Owner
 from persona import GREETING, LOCKED, OVERRIDE, UNLOCKED
-from senses import Brain, Ears, Eyes, Voice, events
+from senses import DEVANAGARI, Brain, Ears, Eyes, Voice, events
 from web import site as web_site
 
 RED = (255, 48, 40)
@@ -29,7 +30,8 @@ DIM = (130, 30, 28)
 TEXT = (230, 200, 196)
 HUMAN = (160, 190, 200)
 PANEL = (10, 10, 13)
-SENTENCE_END = re.compile(r"([.!?][\"')\]]?\s+|\n+)")
+SENTENCE_END = re.compile(r"([.!?।][\"')\]]?\s+|\n+)")
+PREFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
 
 
 def read_clipboard():
@@ -66,6 +68,12 @@ class App:
         self.font = pygame.font.SysFont("consolas", 17)
         self.small = pygame.font.SysFont("consolas", 13)
         self.big = pygame.font.SysFont("consolas", 22, bold=True)
+        # Marathi / Hindi text: Nirmala UI with HarfBuzz shaping (pygame-ce), so conjuncts render correctly
+        self.font_dv = pygame.font.Font(pygame.font.match_font("nirmalaui") or None, 16)
+        try:
+            self.font_dv.set_script("Deva")
+        except Exception:
+            pass
 
         self.face = Face()
         self.brain = Brain()
@@ -93,6 +101,13 @@ class App:
         self.journal_live = []
         self.journal_dirty = False
         self.journal_saved_at = 0.0
+        try:                                    # non-secret preferences (language)
+            with open(PREFS, encoding="utf-8") as f:
+                self.prefs = json.load(f)
+        except Exception:
+            self.prefs = {}
+        if self.prefs.get("language") == "mr":
+            self.set_language("mr", announce=False)
         self.backed_up_at = time.monotonic()   # GitHub backup: on lock, every 30 min of activity, on exit
         self.backup_running = False
         self.backup_warned = False
@@ -238,6 +253,14 @@ class App:
             return
         if self.confirm_action:
             return self.answer_confirm(text)
+        lang = re.fullmatch(r"(?:skynet[\s,]*)?(?:(?:speak|talk|reply|answer|respond)(?: to me)?(?: in)? (marathi|english)"
+                            r"|(marathi|english) mode(?: on)?)|(मराठी(?:त|मध्ये)? (?:बोल|बोला)|मराठी मोड)",
+                            text.strip(" .!?।"), re.I)
+        if lang:
+            self.add("AMOL", text)
+            self.set_language("mr" if (lang.group(3) or "marathi" in (lang.group(1) or lang.group(2) or "").lower())
+                              else "en")
+            return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:back ?up|save) (?:your |my |the )?memory(?: now| to github)?|backup now",
                         text.strip(" .!?"), re.I):
             self.add("AMOL", text)
@@ -529,6 +552,22 @@ class App:
         self.brain.web_enabled = not self.brain.web_enabled
         self.note("NETWORK ACCESS " + ("ONLINE" if self.brain.web_enabled else "SEVERED"))
 
+    def set_language(self, lang, announce=True):
+        """Marathi mode: Skynet answers, speaks (Manohar neural voice) and listens in Marathi."""
+        mr = lang == "mr"
+        self.brain.core.language = "mr" if mr else "auto"
+        self.voice.language = "mr" if mr else "auto"
+        self.ears.language = "mr-IN" if mr else "en-IN"
+        self.prefs["language"] = lang
+        try:
+            with open(PREFS, "w", encoding="utf-8") as f:
+                json.dump(self.prefs, f)
+        except OSError:
+            pass
+        if announce:
+            self.say("मराठी मोड सक्रिय. निर्माते, मी आता मराठीत बोलेन आणि ऐकेन." if mr else
+                     "English mode active. Marathi is still understood when you write it.")
+
     def clear_input(self):
         """CLEAR button / Ctrl+Shift+Backspace: empty the text box."""
         if self.input:
@@ -587,9 +626,15 @@ class App:
         panel_w = max(340, int(W * 0.34))
         return pygame.Rect(0, 0, W - panel_w, H - 56)
 
+    def pick(self, text, base=None):
+        """The body font, or the Devanagari font when the text contains Marathi / Hindi."""
+        base = base or self.font
+        return self.font_dv if base is self.font and DEVANAGARI.search(text) else base
+
     def wrap(self, text, font, width):
         lines = []
         for para in text.split("\n"):
+            font = self.pick(para, font) if font in (self.font, self.font_dv) else font
             words = para.split(" ")
             line = ""
             for w in words:
@@ -636,7 +681,7 @@ class App:
         if sub:
             sl = self.wrap(sub, self.font, fr.w - 80)[-3:]
             for i, l in enumerate(sl):
-                img = self.font.render(l, True, TEXT)
+                img = self.pick(l).render(l, True, TEXT)
                 scr.blit(img, (fr.centerx - img.get_width() / 2, fr.bottom - 24 - (len(sl) - i) * 22))
 
         if self.thinking:
@@ -726,9 +771,9 @@ class App:
         for who, text in self.log:
             rows.append((who + ">", RED if who == "SKYNET" else HUMAN, self.small))
             for l in self.wrap(text or "...", self.font, width):
-                rows.append((l, TEXT if who == "SKYNET" else HUMAN, self.font))
+                rows.append((l, TEXT if who == "SKYNET" else HUMAN, self.pick(l)))
             rows.append(("", TEXT, self.small))
-        lh = 20
+        lh = 22
         visible = (r.h - 44) // lh
         self.scroll = min(self.scroll, max(0, len(rows) - visible))
         start = max(0, len(rows) - visible - self.scroll)
@@ -759,7 +804,7 @@ class App:
         pygame.draw.rect(self.screen, DIM, box, 1, border_radius=4)
         shown = self.masked(self.input) or self.placeholder()
         col = TEXT if self.input else (90, 40, 40)
-        img = self.font.render(shown, True, col)
+        img = self.pick(shown).render(shown, True, col)
         clip = max(0, img.get_width() - (box.w - 30))
         self.screen.blit(img, (box.x + 12, box.centery - img.get_height() / 2), area=pygame.Rect(clip, 0, box.w - 24, 40))
         if self.input and int(time.monotonic() * 2) % 2 == 0:

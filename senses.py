@@ -4,6 +4,7 @@ Each runs on its own thread. Results come back to the window through a queue,
 so pygame is only ever touched from the main thread.
 """
 
+import os
 import queue
 import re
 import threading
@@ -71,22 +72,53 @@ class Brain:
 
 # ================================================================ voice
 _VISEME = [(re.compile(r"[aA]"), 0.95), (re.compile(r"[oOuUwW]"), 0.6), (re.compile(r"[eEiIyY]"), 0.5),
-           (re.compile(r"[mMbBpP]"), 0.0), (re.compile(r"[fFvV]"), 0.15), (re.compile(r"[^a-zA-Z0-9]"), 0.05)]
+           (re.compile(r"[mMbBpP]"), 0.0), (re.compile(r"[fFvV]"), 0.15),
+           # Devanagari (Marathi / Hindi): open vowels, rounded vowels, spread vowels, lip consonants
+           (re.compile(r"[अआाॲऑॅ]"), 0.9), (re.compile(r"[उऊओऔुूोौ]"), 0.6), (re.compile(r"[इईएऐिीेै]"), 0.5),
+           (re.compile(r"[पफबभम]"), 0.0), (re.compile(r"[वफ़]"), 0.15), (re.compile(r"[ऀ-ॿ]"), 0.35),
+           (re.compile(r"[^a-zA-Z0-9]"), 0.05)]
+
+DEVANAGARI = re.compile(r"[ऀ-ॿ]")
+# Marathi-only letter (ळ) and very common Marathi words; otherwise Devanagari text is treated as Hindi
+# (\b does not work here: Devanagari vowel signs are not "word" characters in Python's regex)
+def _words(*ws):
+    return re.compile(r"(?<![ऀ-ॿ])(" + "|".join(ws) + r")(?![ऀ-ॿ])")
+
+
+# words found in only one of the two languages (shared words like आज, धन्यवाद are left out)
+MARATHI = _words("आहे", "आहेत", "आहात", "नाही", "नको", "मी", "तुम्ही", "आपण", "काय", "कसे", "कसा", "आणि",
+                 "माझे", "माझा", "माझी", "तुमचे", "तुमचा", "झाले", "झाला", "होते", "करा", "उद्या", "सांगा",
+                 "पाहिजे", "म्हणजे", "किंवा", "मध्ये", "साठी", "खाली", "च्या", "ची", "चा", "चे", "आता", "खूप")
+HINDI = _words("है", "हैं", "मैं", "हूँ", "हूं", "नहीं", "क्या", "का", "की", "के", "में", "और", "आप", "यह",
+               "वह", "था", "थी", "रहा", "रही", "सकता", "सकते", "गया", "हम", "तुम", "मुझे", "बहुत", "अभी")
+NEURAL_VOICES = {"mr": "mr-IN-ManoharNeural", "hi": "hi-IN-MadhurNeural"}
+
+
+def indic_language(text):
+    """'mr' or 'hi' for Devanagari text, None for anything else."""
+    if len(DEVANAGARI.findall(text)) < max(3, len(text) * 0.25):
+        return None
+    mr = len(MARATHI.findall(text)) + 2 * text.count("ळ")   # ळ exists in Marathi, not Hindi
+    hi = len(HINDI.findall(text)) + 2 * text.count("।")      # Hindi ends sentences with ।
+    return "hi" if hi > mr else "mr"
 
 
 def speakable(text):
     """Turn display text into something a voice reads well."""
     text = re.sub(r"\[([A-Z][A-Z ]+)\]", lambda m: m.group(1).capitalize() + ".", text)
     text = re.sub(r"</?\w+>|\[\d+\]", "", text)             # stray tags or [2] markers
-    text = re.sub(r"\(source: [^)]*\)", "", text, flags=re.I)  # don't read citations aloud
+    text = re.sub(r"[(\[]\s*sources?:[^)\]]*[)\]]", "", text, flags=re.I)  # don't read citations aloud
     text = re.sub(r"[*#_`>]", "", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
 class Voice:
-    """Offline speech through Windows SAPI, with word timing for lip-sync."""
+    """English: offline Windows SAPI. Marathi / Hindi: Microsoft neural voices (Manohar / Madhur)
+    through the free Edge read-aloud service, prepared ahead while earlier sentences play.
+    Both report word timing for lip-sync."""
 
     CHARS_PER_SEC = 14.0
+    language = "auto"   # "auto" follows the script of each sentence; "mr" forces Marathi for Devanagari
 
     def __init__(self):
         self.enabled = True
@@ -96,12 +128,78 @@ class Voice:
         self._word = None           # (word, start_time)
         self._q = queue.Queue()
         self._gen = 0
+        from concurrent.futures import ThreadPoolExecutor
+        self._synth = ThreadPoolExecutor(max_workers=2)   # neural audio is fetched ahead of playback
         threading.Thread(target=self._run, daemon=True).start()
 
     def say(self, text):
         text = speakable(text)
-        if self.enabled and self.available and text:
-            self._q.put((self._gen, text))
+        if not (self.enabled and self.available and text):
+            return
+        lang = indic_language(text)
+        if lang:
+            if self.language == "mr":
+                lang = "mr"
+            future = self._synth.submit(self._neural, text, NEURAL_VOICES[lang])
+            self._q.put((self._gen, text, future))
+        else:
+            self._q.put((self._gen, text, None))
+
+    # ------------------------------------------------------------ neural (Marathi / Hindi)
+    @staticmethod
+    def _neural(text, voice):
+        """Synthesize with an Edge neural voice. Returns (mp3_path, [(seconds, word), ...])."""
+        import asyncio
+        import tempfile
+        import edge_tts
+
+        async def go():
+            audio, words = bytearray(), []
+            comm = edge_tts.Communicate(text, voice, boundary="WordBoundary")
+            async for chunk in comm.stream():
+                if chunk["type"] == "audio":
+                    audio += chunk["data"]
+                elif chunk["type"] == "WordBoundary":
+                    words.append((chunk["offset"] / 1e7, chunk["text"]))
+            return audio, words
+
+        audio, words = asyncio.run(go())
+        if not audio:
+            raise RuntimeError("no audio")
+        fd, path = tempfile.mkstemp(prefix="skynet-voice-", suffix=".mp3")
+        with os.fdopen(fd, "wb") as f:
+            f.write(audio)
+        return path, words
+
+    def _play_neural(self, gen, text, future):
+        import pygame
+        try:
+            path, words = future.result(timeout=30)
+        except Exception:
+            return False                            # offline or service refused: caller falls back
+        try:
+            if not pygame.mixer.get_init():
+                pygame.mixer.init()
+            pygame.mixer.music.load(path)
+            pygame.mixer.music.play()
+            current = None
+            while pygame.mixer.music.get_busy():
+                if gen != self._gen:                # silenced
+                    pygame.mixer.music.stop()
+                    break
+                pos = pygame.mixer.music.get_pos() / 1000
+                spoken = [w for t, w in words if t <= pos]
+                if spoken and spoken[-1] != current:
+                    current = spoken[-1]
+                    self._word = (current, time.monotonic())
+                time.sleep(0.03)
+            pygame.mixer.music.unload()
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        return True
 
     def stop(self):
         self._gen += 1
@@ -153,12 +251,20 @@ class Voice:
             pass
 
         while True:
-            gen, text = self._q.get()
+            gen, text, future = self._q.get()
             if gen != self._gen:
                 continue
             self.sentence = text
             self.speaking = True
             last_pos = -1
+            if future is not None and self._play_neural(gen, text, future):
+                self.speaking = False
+                self._word = None
+                if self._q.empty():
+                    self.sentence = ""
+                continue
+            # English, or the neural voice was unreachable: Windows SAPI (Devanagari then falls
+            # back to a Hindi-capable SAPI voice if one is installed, else it is skipped)
             try:
                 sp.Speak(text, self.SPEAK_FLAGS)
                 while True:
@@ -185,6 +291,8 @@ class Voice:
 class Ears:
     """Microphone input. Speech is transcribed by Google's free web speech service."""
 
+    language = "en-IN"     # "mr-IN" in Marathi mode: speak to Skynet in Marathi
+
     def __init__(self):
         try:
             import speech_recognition as sr
@@ -210,7 +318,7 @@ class Ears:
                 events.put(("ears", "listening"))
                 audio = r.listen(source, timeout=7, phrase_time_limit=20)
             events.put(("ears", "processing"))
-            events.put(("heard", r.recognize_google(audio)))
+            events.put(("heard", r.recognize_google(audio, language=self.language)))
         except sr.WaitTimeoutError:
             events.put(("ears_error", "No audio input detected."))
         except sr.UnknownValueError:
