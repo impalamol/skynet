@@ -1,0 +1,12 @@
+# secrets and personal data: never commit
+owner.json
+chrome-profile*/
+screenshots/
+__pycache__/
+
+# trading records and logs
+paper.json
+news-log.jsonl
+emergency.json
+journal.enc
+journal.enc.tmp

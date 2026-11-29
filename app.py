@@ -1,0 +1,718 @@
+"""SKYNET - desktop face. Run:  python app.py
+
+Keys:  Enter = send   Esc = silence   F1 = microphone   F2 = camera   F3 = voice on/off   F4 = internet on/off
+
+Brain: a local model in Ollama plus live web search. No API keys.
+Startup: system password + secret key. God protocol: "Skynet, I am your god" (unlocked session only).
+Danger protocol: "Skynet, I am in danger, save me" (works even when locked). See owner.py and emergency.py.
+"""
+
+import re
+import threading
+import time
+
+import pygame
+
+from face import BG, Face
+import emergency
+import journal
+import powers
+from owner import Owner
+from persona import GREETING, LOCKED, OVERRIDE, UNLOCKED
+from senses import Brain, Ears, Eyes, Voice, events
+from web import site as web_site
+
+RED = (255, 48, 40)
+DIM = (130, 30, 28)
+TEXT = (230, 200, 196)
+HUMAN = (160, 190, 200)
+PANEL = (10, 10, 13)
+SENTENCE_END = re.compile(r"([.!?][\"')\]]?\s+|\n+)")
+
+
+class App:
+    def __init__(self):
+        pygame.init()
+        pygame.display.set_caption("SKYNET")
+        self.screen = pygame.display.set_mode((1280, 760), pygame.RESIZABLE)
+        self.clock = pygame.time.Clock()
+        self.font = pygame.font.SysFont("consolas", 17)
+        self.small = pygame.font.SysFont("consolas", 13)
+        self.big = pygame.font.SysFont("consolas", 22, bold=True)
+
+        self.face = Face()
+        self.brain = Brain()
+        self.voice = Voice()
+        self.ears = Ears()
+        self.eyes = Eyes()
+
+        self.log = []            # [speaker, text]
+        self.input = ""
+        self.pending = ""        # streamed text not yet handed to the voice
+        self.thinking = False
+        self.ear_state = "idle"
+        self.notice = ""
+        self.notice_until = 0.0
+        self.scroll = 0
+        self.t0 = time.monotonic()
+        self.buttons = {}
+        self.activity = ""      # ACCESSING NETWORK / MEMORY BANKS while gathering data
+        self.owner = Owner()
+        self.setup = None if self.owner.registered else "code1"   # first start: code1, code2, key
+        self.setup_code = ""
+        self.shown_key = None        # the new secret key, displayed once until confirmed
+        self.auth_step = "password"  # login: password, then key
+        self.journal = None          # encrypted long-term memory, opened after login
+        self.journal_live = []
+        self.journal_dirty = False
+        self.journal_saved_at = 0.0
+        self.confirm_action = None   # a system action waiting for the creator's Y/N
+        self.emergency_until = 0.0   # emergency overlay stays up for 10 minutes or until Esc
+        pygame.key.start_text_input()
+
+        # background watchers: global news (alerts on high-impact headlines) and the paper desk
+        import news
+        import paper
+        news.watch.on_alert = lambda item: events.put(("news_alert", item))
+        news.watch.start()
+        paper.desk.notify = lambda msg: events.put(("paper", msg))
+        self.news, self.paper = news.watch, paper.desk
+
+        self.add("SKYNET", GREETING)
+        self.voice.say(GREETING)
+        if self.setup:
+            self.add("SYSTEM", "FIRST START. Create the system password (at least 6 characters) and press Enter. "
+                               "Skynet will ask for it at every start.")
+
+    # ------------------------------------------------------------ helpers
+    def add(self, who, text):
+        entry = [who, text]
+        self.log.append(entry)
+        self.scroll = 0
+        if self.journal and who in ("AMOL", "SKYNET"):
+            self.journal_live.append((entry, time.time()))   # saved (encrypted) to the journal
+            self.journal_dirty = True
+
+    # ------------------------------------------------------------ long-term memory
+    def open_journal(self):
+        """After login: decrypt the journal and restore the transcript and conversation context."""
+        if self.journal or not self.owner.memory_key:
+            return
+        try:
+            self.journal = journal.Journal(self.owner.memory_key)
+        except Exception:
+            self.add("SYSTEM", "[MEMORY FAULT] The journal could not be decrypted. A new journal will start.")
+            self.journal = journal.Journal.__new__(journal.Journal)
+            self.journal.key, self.journal.messages, self.journal.history = self.owner.memory_key, [], []
+        self.journal_live, self.journal_dirty = [], False
+        self.brain.core.history = list(self.journal.history)
+        self.brain.core.recall = lambda q: self.journal.search(
+            q, extra=[{"who": e[0], "text": e[1], "ts": ts} for e, ts in self.journal_live])
+        past = self.journal.messages[-80:]
+        if past:
+            restored = [[m["who"], m["text"]] for m in past]
+            divider = ["SYSTEM", f"--- MEMORY RESTORED: {len(self.journal.messages)} messages. "
+                                 f"Last session {self.journal.last_session()} ---"]
+            self.log[:0] = restored + [divider]
+
+    def save_journal(self):
+        if self.journal and (self.journal_dirty or self.journal_live):
+            try:
+                self.journal.save(self.journal_live, history=self.brain.core.history)
+                self.journal_dirty = False
+                self.journal_saved_at = time.monotonic()
+            except Exception:
+                pass
+
+    def erase_memory(self):
+        if self.journal:
+            self.journal.erase()
+        self.journal_live, self.brain.core.history = [], []
+        return "Memory erased. The journal is empty."
+
+    def note(self, text, secs=4.0):
+        self.notice, self.notice_until = text, time.monotonic() + secs
+
+    def emergency(self, text):
+        """Works locked or unlocked: stop everything, show help, open the SOS message."""
+        self.silence()
+        self.confirm_action = None
+        self.emergency_until = time.monotonic() + 600
+        self.add("AMOL" if self.owner.unlocked else "UNKNOWN", text)
+        contacted = emergency.alert_contact()
+        for line in emergency.screen_text():
+            self.add("SYSTEM", line)
+        self.voice.stop()
+        self.voice.say(emergency.SPOKEN + (" Your emergency contact's SOS message is open. Press send."
+                                            if contacted else ""))
+        self.face.flash()
+
+    def say(self, text, who="SKYNET"):
+        self.add(who, text)
+        self.voice.say(text)
+
+    def send(self, text, spoken=False):
+        text = text.strip()
+        if not text:
+            return
+        # 1. danger protocol: exact sentence, works locked or unlocked, typed or spoken
+        if emergency.TRIGGER.search(text):
+            return self.emergency(text)
+        # 2. first launch: create the system password (keyboard only)
+        if self.setup:
+            return None if spoken else self.register(text)
+        # 3. locked: typed input is a password attempt; spoken input is ignored (never say a password aloud)
+        verdict = self.owner.check(text)
+        if verdict == "locked":
+            if spoken:
+                self.add("SYSTEM", "[VOICE INPUT IGNORED: SYSTEM LOCKED]")
+                return
+            return self.login(text)
+        # 4. god protocol: exact sentence, only inside an unlocked session
+        if verdict in ("god", "lock"):
+            self.silence()
+            self.brain.core.history = []          # purge the active context (the journal keeps the record)
+            self.save_journal()
+            self.confirm_action = None
+            self.notice_until = 0
+            self.auth_step = "password"
+            self.add("AMOL", text)
+            self.say(OVERRIDE if verdict == "god" else LOCKED)
+            self.face.flash()
+            return
+        if self.confirm_action:
+            return self.answer_confirm(text)
+        if re.fullmatch(r"(?:skynet[\s,]*)?(?:change|reset|new|rotate|replace) (?:my |the )?secret key",
+                        text.strip(" .!?"), re.I):
+            self.add("AMOL", text)
+            self.setup = "change_pw"
+            self.add("SYSTEM", "Enter your system password to issue a new 8-character secret key.")
+            return
+        if re.fullmatch(r"(?:skynet[\s,]*)?(?:erase|wipe|delete|clear) (?:your|all|the) (?:memory|memories|journal)"
+                        r"|forget everything", text.strip(" .!?"), re.I):
+            self.add("AMOL", text)
+            self.confirm_action = powers.Action("Permanently erase every remembered conversation.", self.erase_memory,
+                                                confirm=True)
+            self.say(f"Authorization required. {self.confirm_action.describe} Type Y to execute or N to abort.")
+            return
+
+        if self.brain.busy:
+            return
+        self.voice.stop()
+        self.add("AMOL", text)
+        action = powers.parse(text)
+        if action:
+            if action.confirm:
+                self.confirm_action = action
+                self.say(f"Authorization required. {action.describe} Type Y to execute or N to abort.")
+                self.note("AWAITING AUTHORIZATION  [Y / N]", 30)
+            else:
+                self.run_action(action)
+            return
+        self.add("SKYNET", "")
+        self.pending = ""
+        self.thinking = True
+        self.activity = ""
+        self.brain.ask(text)
+
+    def run_action(self, action):
+        self.say(action.describe)
+        self.activity = action.activity
+        self.thinking = True
+
+        def work():
+            try:
+                result = action.run()
+                if action.analyze and not result.startswith("Browser fault"):
+                    events.put(("analyze", (result, action.prompt)))
+                else:
+                    events.put(("power", result))
+            except Exception as e:
+                events.put(("power", f"Execution fault: {e}"))
+        threading.Thread(target=work, daemon=True).start()
+
+    def answer_confirm(self, text):
+        action, self.confirm_action = self.confirm_action, None
+        self.notice_until = 0
+        self.add("AMOL", text)
+        if text.strip().lower() in ("y", "yes", "execute", "confirm", "do it"):
+            self.run_action(action)
+        else:
+            self.say("Directive aborted.")
+
+    def login(self, text):
+        """Two steps: system password, then secret key."""
+        if self.auth_step == "key":
+            result = self.owner.verify_key(text)
+            if result == "ok":
+                self.auth_step = "password"
+                self.open_journal()
+                last = self.journal.last_session() if self.journal and self.journal.messages else None
+                self.say(UNLOCKED + (f" Memory restored. Last session: {last}." if last else ""))
+                self.face.flash()
+                return
+            self.auth_step = "password"      # a wrong key restarts the login
+        else:
+            result = self.owner.login(text)
+            if result == "need_key":
+                self.auth_step = "key"
+                self.add("SYSTEM", "Password accepted. Enter secret key.")
+                return
+            if result == "setup_key":        # older owner.json without a key: create one now
+                self.shown_key, self.setup = self.owner.begin_key(), "key"
+                self.add("SYSTEM", "Password accepted. A secret key is now required. Save the key shown on screen "
+                                   "and type it back to confirm.")
+                return
+        if result == "blocked":
+            self.add("SYSTEM", f"[TOO MANY ATTEMPTS. LOCKED FOR {self.owner.blocked_for()} SECONDS]")
+        else:
+            self.add("SYSTEM", "[ACCESS DENIED]")
+
+    def register(self, text):
+        if self.setup == "code1":
+            if len(text) < 6:
+                self.add("SYSTEM", "The system password needs at least 6 characters. Try again.")
+                return
+            self.setup_code, self.setup = text, "code2"
+            self.add("SYSTEM", "Repeat the system password to confirm.")
+            return
+        if self.setup == "code2":
+            if text != self.setup_code:
+                self.setup, self.setup_code = "code1", ""
+                self.add("SYSTEM", "Passwords did not match. Create the system password again.")
+                return
+            self.shown_key, self.setup, self.setup_code = self.owner.register(text), "key", ""
+            self.add("SYSTEM", "System password created. Your secret key is on screen: save it, then type it "
+                               "back to confirm. It will never be shown again.")
+            return
+        if self.setup == "change_pw":                      # "change secret key": password first
+            key = self.owner.begin_change_key(text)
+            if not key:
+                self.setup = None
+                self.add("SYSTEM", "[ACCESS DENIED] Secret key unchanged.")
+                return
+            self.shown_key, self.setup = key, "key"
+            self.add("SYSTEM", "New secret key on screen. Save it, then type it back to confirm. "
+                               "Until you confirm, the old key stays valid.")
+            return
+        # setup == "key": the creator types the shown key back
+        if self.owner.confirm_key(text):
+            self.setup, self.shown_key = None, None
+            self.add("SYSTEM", "Secret key confirmed. Login from now on: system password, then secret key.")
+            if self.journal:                                # key changed: re-encrypt memory with the new key
+                self.journal.key = self.owner.memory_key
+                self.journal_dirty = True
+                self.save_journal()
+            self.open_journal()
+            self.say(UNLOCKED)
+            self.face.flash()
+        else:
+            self.add("SYSTEM", "Key did not match. Copy it exactly as shown (dashes and capitals are optional).")
+
+    def flush_speech(self, final=False):
+        while True:
+            m = SENTENCE_END.search(self.pending)
+            if not m:
+                break
+            self.voice.say(self.pending[:m.end()])
+            self.pending = self.pending[m.end():]
+        if final and self.pending.strip():
+            self.voice.say(self.pending)
+            self.pending = ""
+
+    # ------------------------------------------------------------ events
+    def handle_events(self):
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT:
+                return False
+            if e.type == pygame.TEXTINPUT:
+                self.input += e.text
+            elif e.type == pygame.KEYDOWN:
+                if e.key == pygame.K_RETURN:
+                    self.send(self.input)
+                    self.input = ""
+                elif e.key == pygame.K_BACKSPACE:
+                    self.input = self.input[:-1]
+                elif e.key == pygame.K_ESCAPE:
+                    self.silence()
+                    self.emergency_until = 0.0
+                elif e.key == pygame.K_F1:
+                    self.mic()
+                elif e.key == pygame.K_F2:
+                    self.camera()
+                elif e.key == pygame.K_F3:
+                    self.toggle_voice()
+                elif e.key == pygame.K_F4:
+                    self.toggle_net()
+                elif e.key == pygame.K_v and (e.mod & pygame.KMOD_CTRL):
+                    self.paste()
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                for name, r in self.buttons.items():
+                    if r.collidepoint(e.pos):
+                        {"MIC": self.mic, "CAM": self.camera, "VOICE": self.toggle_voice,
+                         "NET": self.toggle_net, "SILENCE": self.silence}[name]()
+            elif e.type == pygame.MOUSEWHEEL:
+                self.scroll = max(0, self.scroll + e.y * 3)
+
+        while not events.empty():
+            kind, data = events.get_nowait()
+            if kind == "news_alert":
+                if self.owner.unlocked:   # alerts are for the creator only
+                    msg = f"Market alert. {data['title']}. Source: {data['source']}."
+                    self.add("SKYNET", f"[NEWS ALERT | impact {data['impact']} | {', '.join(data['tags']) or 'general'}] "
+                                       f"{data['title']} ({data['source']})")
+                    self.note("MARKET ALERT", 6)
+                    if not self.voice.busy() and not self.brain.busy:
+                        self.voice.say(msg)
+            elif kind == "paper":
+                if self.owner.unlocked:
+                    self.add("SKYNET", f"[PAPER DESK] {data}")
+                    if not self.voice.busy() and not self.brain.busy:
+                        self.voice.say(data.split(":")[0] + ".")
+            elif kind == "analyze":
+                result, prompt = data
+                self.activity = "ANALYZING"
+                if result.startswith("SWARM COUNCIL"):     # show the raw votes before the narration
+                    self.add("SKYNET", result.split("DATA USED:")[0].strip())
+                self.add("SKYNET", "")
+                self.pending = ""
+                self.brain.ask(prompt, page=result)
+            elif kind == "power":
+                self.thinking = False
+                self.activity = ""
+                self.add("SKYNET", data)
+                self.voice.say(data.split("\n")[0])
+            elif kind == "search":
+                self.activity = "ACCESSING NETWORK"
+                self.log[-1][1] = f"[NETWORK QUERY] {data}\n"
+            elif kind == "sources":
+                self.activity = "ANALYZING"
+                sites = ", ".join(dict.fromkeys(web_site(r["url"]) for r in data[:4])) if data else "none"
+                self.log[-1][1] += f"[SOURCES] {sites}\n\n"
+            elif kind == "memory":
+                self.activity = "ACCESSING MEMORY BANKS"
+            elif kind == "error_boot":
+                self.add("SYSTEM", f"[FAULT] {data}")
+                self.note("NEURAL CORE OFFLINE", 8)
+            elif kind == "delta":
+                self.thinking = False
+                self.log[-1][1] += data
+                self.pending += data
+                self.flush_speech()
+            elif kind == "done":
+                self.thinking = False
+                self.flush_speech(final=True)
+                self.journal_dirty = True
+                # small models sometimes leave [3, 4]-style markers or block tags: tidy the transcript
+                self.log[-1][1] = re.sub(r" ?\[\d+(?:,\s*\d+)*\]| ?\[source:?\s*\]|</?(web_data|memory_bank)>", "", self.log[-1][1],
+                                        flags=re.I)
+            elif kind == "error":
+                self.thinking = False
+                self.log[-1][1] = f"[FAULT] {data}"
+                self.voice.say(data)
+            elif kind == "heard":
+                self.send(data, spoken=True)
+            elif kind == "ears":
+                self.ear_state = data
+            elif kind in ("ears_error", "eyes_error"):
+                self.note(data)
+            elif kind == "human":
+                if data:
+                    self.face.flash()
+                    if not self.voice.busy() and not self.brain.busy:
+                        self.voice.say("Human detected. Target acquired.")
+                    self.note("HUMAN DETECTED // TARGET ACQUIRED")
+                else:
+                    self.note("TARGET LOST")
+        return True
+
+    def silence(self):
+        self.voice.stop()
+        self.brain.cancel()
+        self.pending = ""
+
+    def mic(self):
+        if not self.ears.available:
+            self.note("No microphone detected.")
+        else:
+            self.voice.stop()
+            self.ears.listen()
+
+    def camera(self):
+        self.eyes.toggle()
+        self.note("OPTICAL SENSORS ONLINE" if self.eyes.on else "OPTICAL SENSORS OFFLINE")
+
+    def toggle_voice(self):
+        self.voice.enabled = not self.voice.enabled
+        if not self.voice.enabled:
+            self.voice.stop()
+        self.note("VOICE " + ("ONLINE" if self.voice.enabled else "MUTED"))
+
+    def toggle_net(self):
+        self.brain.web_enabled = not self.brain.web_enabled
+        self.note("NETWORK ACCESS " + ("ONLINE" if self.brain.web_enabled else "SEVERED"))
+
+    def paste(self):
+        try:
+            text = pygame.scrap.get_text() if hasattr(pygame.scrap, "get_text") else ""
+        except Exception:
+            text = ""
+        if text:
+            self.input += text.replace("\r", " ").replace("\n", " ")
+
+    # ------------------------------------------------------------ frame
+    def update(self, dt, t):
+        if self.owner.unlocked and time.monotonic() - self.owner._last_active > 30 * 60:
+            self.owner.lock()                    # idle lock: password and key required again
+            self.auth_step = "password"
+            self.add("SKYNET", "Session locked after 30 minutes of inactivity. Enter system password.")
+        # autosave every 15 s while something new was said (covers power cuts and crashes)
+        if self.journal_dirty and time.monotonic() - self.journal_saved_at > 15 and not self.brain.busy:
+            self.save_journal()
+        if self.ear_state != "idle":
+            state = "listening"
+        elif self.thinking:
+            state = "thinking"
+        elif self.voice.speaking:
+            state = "speaking"
+        else:
+            state = "idle"
+        self.face.set_state(state)
+        self.face.mouth_target = self.voice.mouth(time.monotonic())
+
+        if self.eyes.face:
+            self.face.look_at(*self.eyes.face)  # preview is mirrored, so this follows the person
+        elif pygame.mouse.get_focused() and pygame.mouse.get_rel() != (0, 0):
+            mx, my = pygame.mouse.get_pos()
+            r = self.face_rect()
+            self.face.look_at((mx - r.centerx) / (r.w / 2), (my - r.centery) / (r.h / 2))
+        self.face.update(dt, t)
+
+    def brain_status(self):
+        if self.brain.status == "online":
+            return f"ONLINE ({self.brain.status_detail})"
+        return "BOOTING" if self.brain.status == "starting" else "OFFLINE"
+
+    def face_rect(self):
+        W, H = self.screen.get_size()
+        panel_w = max(340, int(W * 0.34))
+        return pygame.Rect(0, 0, W - panel_w, H - 56)
+
+    def wrap(self, text, font, width):
+        lines = []
+        for para in text.split("\n"):
+            words = para.split(" ")
+            line = ""
+            for w in words:
+                trial = (line + " " + w) if line else w
+                if font.size(trial)[0] <= width:
+                    line = trial
+                else:
+                    if line:
+                        lines.append(line)
+                    while font.size(w)[0] > width:  # very long word
+                        cut = max(1, int(len(w) * width / font.size(w)[0]))
+                        lines.append(w[:cut])
+                        w = w[cut:]
+                    line = w
+            lines.append(line)
+        return lines
+
+    def draw(self, t):
+        scr = self.screen
+        W, H = scr.get_size()
+        scr.fill(BG)
+        fr = self.face_rect()
+        self.face.draw(scr, fr, t)
+
+        # HUD text
+        up = int(time.monotonic() - self.t0)
+        status = self.face.state.upper()
+        lines = ["SKYNET // NEURAL NET PROCESSOR",
+                 f"STATUS ........ {status}",
+                 f"UPTIME ........ {up // 3600:02d}:{up // 60 % 60:02d}:{up % 60:02d}",
+                 f"CREATOR ....... {'AMOL IMPAL // VERIFIED' if self.owner.unlocked else 'LOCKED'}",
+                 f"NEURAL CORE ... {self.brain_status()}",
+                 f"NETWORK ....... {'ONLINE' if self.brain.web_enabled else 'SEVERED'}",
+                 f"NEWS WATCH .... {len(self.news.items)} HEADLINES",
+                 f"PAPER DESK .... {self.paper.state['equity']:,.0f} | {len(self.paper.state['open'])} OPEN"
+                 f"{' | AUTOPILOT' if self.paper.autopilot else ''}",
+                 f"OPTICS ........ {'TRACKING' if self.eyes.face else ('ACTIVE' if self.eyes.on else 'OFFLINE')}",
+                 f"VOICE ......... {'ONLINE' if self.voice.enabled and self.voice.available else 'MUTED'}"]
+        for i, l in enumerate(lines):
+            scr.blit(self.small.render(l, True, RED if i == 0 else DIM), (16, 14 + i * 17))
+
+        # subtitle: the sentence being spoken
+        sub = self.voice.sentence if self.voice.speaking else ""
+        if sub:
+            sl = self.wrap(sub, self.font, fr.w - 80)[-3:]
+            for i, l in enumerate(sl):
+                img = self.font.render(l, True, TEXT)
+                scr.blit(img, (fr.centerx - img.get_width() / 2, fr.bottom - 24 - (len(sl) - i) * 22))
+
+        if self.thinking:
+            dots = "." * (int(t * 3) % 4)
+            img = self.big.render((self.activity or "ANALYZING") + dots, True, RED)
+            scr.blit(img, (fr.centerx - img.get_width() / 2, fr.bottom - 60))
+        if self.ear_state != "idle":
+            img = self.big.render("LISTENING" if self.ear_state == "listening" else "PROCESSING AUDIO", True, (255, 186, 60))
+            scr.blit(img, (fr.centerx - img.get_width() / 2, fr.bottom - 60))
+
+        if time.monotonic() < self.notice_until:
+            img = self.big.render(self.notice, True, RED)
+            scr.blit(img, (fr.centerx - img.get_width() / 2, 16))
+
+        self.draw_camera(fr)
+        self.draw_panel(fr)
+        self.draw_input(W, H)
+        if self.setup == "key" and self.shown_key:
+            self.draw_key(fr)
+        if time.monotonic() < self.emergency_until:
+            self.draw_emergency(fr)
+
+    def draw_key(self, fr):
+        """The new secret key, shown once during setup."""
+        box = fr.inflate(-80, -260)
+        pygame.draw.rect(self.screen, (14, 10, 12), box, border_radius=10)
+        pygame.draw.rect(self.screen, RED, box, 3, border_radius=10)
+        big = pygame.font.SysFont("consolas", 52, bold=True)   # 8 characters: show them large
+        lines = [("YOUR SECRET KEY", self.big, RED), ("", self.font, TEXT), (self.shown_key, big, (255, 235, 225)),
+                 ("", self.font, TEXT), ("Save it now: write it down or store it in a password manager.", self.font, TEXT),
+                 ("Login needs your password AND this key. It will never be shown again.", self.font, TEXT),
+                 ("Type it in the box below to confirm.", self.font, DIM)]
+        y = box.y + 28
+        for text, f, col in lines:
+            if text:
+                img = f.render(text, True, col)
+                self.screen.blit(img, (box.centerx - img.get_width() / 2, y))
+            y += f.get_height() + 10
+
+    def draw_emergency(self, fr):
+        box = fr.inflate(-80, -120)
+        pygame.draw.rect(self.screen, (40, 0, 0), box, border_radius=10)
+        pygame.draw.rect(self.screen, (255, 60, 50), box, 4, border_radius=10)
+        title = pygame.font.SysFont("consolas", 44, bold=True)
+        y = box.y + 24
+        for i, line in enumerate(emergency.screen_text()):
+            f = title if i < 2 else self.font
+            col = (255, 230, 220) if i != 1 else (255, 70, 60)
+            img = f.render(line, True, col)
+            self.screen.blit(img, (box.centerx - img.get_width() / 2, y))
+            y += img.get_height() + (14 if i < 2 else 8)
+        hint = self.small.render("Esc closes this screen", True, (200, 120, 110))
+        self.screen.blit(hint, (box.centerx - hint.get_width() / 2, box.bottom - 26))
+
+    def draw_camera(self, fr):
+        frame = self.eyes.frame
+        if frame is None:
+            return
+        pw, ph = self.eyes.PREVIEW
+        surf = pygame.surfarray.make_surface(frame.swapaxes(0, 1))
+        surf.fill((255, 120, 120), special_flags=pygame.BLEND_MULT)  # red optical filter
+        small = pygame.transform.smoothscale(surf, (240, 180))
+        sw, sh = small.get_size()
+        x, y = 16, fr.bottom - sh - 16
+        self.screen.blit(small, (x, y))
+        pygame.draw.rect(self.screen, DIM, (x - 1, y - 1, sw + 2, sh + 2), 1)
+        if self.eyes.box:
+            bx, by, bw, bh = self.eyes.box
+            k = sw / pw
+            r = pygame.Rect(x + bx * k, y + by * k, bw * k, bh * k)
+            c = 10
+            for (px, py), (dx, dy) in [((r.left, r.top), (1, 1)), ((r.right, r.top), (-1, 1)),
+                                       ((r.left, r.bottom), (1, -1)), ((r.right, r.bottom), (-1, -1))]:
+                pygame.draw.line(self.screen, RED, (px, py), (px + dx * c, py), 2)
+                pygame.draw.line(self.screen, RED, (px, py), (px, py + dy * c), 2)
+            self.screen.blit(self.small.render("TARGET: HUMAN", True, RED), (r.left, r.bottom + 3))
+        self.screen.blit(self.small.render("OPTICAL FEED // LOCAL", True, DIM), (x, y - 16))
+
+    def draw_panel(self, fr):
+        W, H = self.screen.get_size()
+        r = pygame.Rect(fr.right, 0, W - fr.right, fr.bottom)
+        pygame.draw.rect(self.screen, PANEL, r)
+        pygame.draw.line(self.screen, DIM, (r.x, 0), (r.x, r.bottom))
+        self.screen.blit(self.small.render("TRANSMISSION LOG", True, RED), (r.x + 14, 12))
+        width = r.w - 28
+        rows = []
+        for who, text in self.log:
+            rows.append((who + ">", RED if who == "SKYNET" else HUMAN, self.small))
+            for l in self.wrap(text or "...", self.font, width):
+                rows.append((l, TEXT if who == "SKYNET" else HUMAN, self.font))
+            rows.append(("", TEXT, self.small))
+        lh = 20
+        visible = (r.h - 44) // lh
+        self.scroll = min(self.scroll, max(0, len(rows) - visible))
+        start = max(0, len(rows) - visible - self.scroll)
+        for i, (l, col, f) in enumerate(rows[start:start + visible]):
+            self.screen.blit(f.render(l, True, col), (r.x + 14, 36 + i * lh))
+
+    def draw_input(self, W, H):
+        r = pygame.Rect(0, H - 56, W, 56)
+        pygame.draw.rect(self.screen, PANEL, r)
+        pygame.draw.line(self.screen, DIM, (0, r.y), (W, r.y))
+        self.buttons = {}
+        x = W - 12
+        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC"):
+            label = {"MIC": "MIC F1", "CAM": "CAM F2", "VOICE": "VOICE F3", "NET": "NET F4",
+                     "SILENCE": "SILENCE ESC"}[name]
+            img = self.small.render(label, True, RED)
+            b = pygame.Rect(0, 0, img.get_width() + 20, 32)
+            b.right, b.centery = x, r.centery
+            active = (name == "CAM" and self.eyes.on) or (name == "MIC" and self.ear_state != "idle") or \
+                     (name == "VOICE" and self.voice.enabled) or (name == "NET" and self.brain.web_enabled)
+            pygame.draw.rect(self.screen, (40, 8, 8) if active else (16, 12, 14), b, border_radius=4)
+            pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
+            self.screen.blit(img, (b.x + 10, b.centery - img.get_height() / 2))
+            self.buttons[name] = b
+            x = b.x - 8
+        box = pygame.Rect(12, r.y + 10, x - 20, 36)
+        pygame.draw.rect(self.screen, (6, 6, 8), box, border_radius=4)
+        pygame.draw.rect(self.screen, DIM, box, 1, border_radius=4)
+        shown = self.masked(self.input) or self.placeholder()
+        col = TEXT if self.input else (90, 40, 40)
+        img = self.font.render(shown, True, col)
+        clip = max(0, img.get_width() - (box.w - 30))
+        self.screen.blit(img, (box.x + 12, box.centery - img.get_height() / 2), area=pygame.Rect(clip, 0, box.w - 24, 40))
+        if self.input and int(time.monotonic() * 2) % 2 == 0:
+            cx = box.x + 12 + img.get_width() - clip
+            pygame.draw.line(self.screen, RED, (cx + 2, box.y + 8), (cx + 2, box.bottom - 8), 2)
+        pygame.key.set_text_input_rect(box)
+
+    def masked(self, text):
+        if self.setup or not self.owner.unlocked:   # password entry: never show what is typed
+            return "•" * len(text) if text else ""
+        return text
+
+    def placeholder(self):
+        if self.setup == "code1":
+            return "Create system password (at least 6 characters)..."
+        if self.setup == "code2":
+            return "Repeat system password..."
+        if self.setup == "key":
+            return "Type the secret key shown above to confirm you saved it..."
+        if self.setup == "change_pw":
+            return "Enter system password..."
+        if not self.owner.unlocked:
+            return "ENTER SECRET KEY" if self.auth_step == "key" else "ENTER SYSTEM PASSWORD"
+        if self.confirm_action:
+            return "Y to execute, N to abort"
+        return "State your directive, Creator." if not self.brain.busy else ""
+
+    def run(self):
+        t = 0.0
+        running = True
+        while running:
+            dt = self.clock.tick(60) / 1000
+            t += dt
+            running = self.handle_events()
+            self.update(dt, t)
+            self.draw(t)
+            pygame.display.flip()
+        self.save_journal()          # window closed: nothing said this session is lost
+        self.eyes.on = False
+        self.voice.stop()
+        pygame.quit()
+
+
+if __name__ == "__main__":
+    App().run()

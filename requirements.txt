@@ -1,0 +1,14 @@
+# Brain: a local model in Ollama (https://ollama.com), then:  ollama pull gemma3:4b
+# No API keys are needed.
+pygame>=2.6
+comtypes>=1.2          # Windows SAPI voice
+SpeechRecognition>=3.10
+pyaudio>=0.2.14
+ddgs>=9.0
+trafilatura>=2.0
+psutil>=5.9
+cryptography>=42       # encrypted conversation memory
+# Drives your installed Chrome / Edge (no browser download needed)
+playwright>=1.45
+# OpenCV 5 no longer bundles the face-detection cascade files, so stay on 4.x
+opencv-python>=4.8,<5
