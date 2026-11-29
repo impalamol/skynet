@@ -5,7 +5,6 @@ overwrite shows exactly which files are affected and waits for the creator's Y. 
 goes to the Recycle Bin, so it can be undone.
 """
 
-import datetime
 import fnmatch
 import os
 import re

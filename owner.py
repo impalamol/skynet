@@ -10,7 +10,6 @@ Login = system password + secret key (two secrets).
 - "skynet, lock" or 30 minutes idle locks him. Five failed attempts block login for 60 seconds.
 """
 
-import base64
 import hashlib
 import hmac
 import json
