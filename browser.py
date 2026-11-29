@@ -10,6 +10,7 @@ worker thread and callers wait for the result.
 
 import os
 import queue
+import re
 import threading
 import time
 from concurrent.futures import Future
@@ -114,12 +115,72 @@ class Browser:
     def refresh(self):
         return self.call(lambda page: (page.reload(timeout=30000), "Page reloaded.")[1])
 
+    # ------------------------------------------------------------ in-page actions (this tab only)
+    @staticmethod
+    def _find(page, text, fields=False):
+        """Best visible element for `text`: exact names first ("Buy" must not hit "QUICKBUY"),
+        then whole word, then partial. With fields=True, input fields are preferred."""
+        def layer(exact):
+            inputs = [page.get_by_label(text, exact=exact), page.get_by_placeholder(text, exact=exact),
+                      page.get_by_role("textbox", name=text, exact=exact),
+                      page.get_by_role("spinbutton", name=text, exact=exact)]
+            clickables = [page.get_by_role("button", name=text, exact=exact),
+                          page.get_by_role("tab", name=text, exact=exact),
+                          page.get_by_role("menuitem", name=text, exact=exact),
+                          page.get_by_role("link", name=text, exact=exact),
+                          page.get_by_title(text, exact=exact), page.get_by_text(text, exact=exact)]
+            return inputs + clickables if fields else clickables + inputs
+        word = page.get_by_role("button", name=re.compile(rf"\b{re.escape(text)}\b", re.I))
+        for loc in layer(True) + [word] + layer(False):
+            for i in range(min(loc.count(), 5)):
+                el = loc.nth(i)
+                if el.is_visible():
+                    return el
+        raise LookupError(f"No visible button, link or field matching '{text}'.")
+
+    @staticmethod
+    def _label(el, fallback):
+        try:
+            label = el.inner_text(timeout=1000) or el.get_attribute("aria-label") or \
+                el.get_attribute("placeholder") or el.get_attribute("title") or fallback
+        except Exception:
+            label = fallback
+        return " ".join(label.split())[:60] or fallback
+
+    def describe(self, text, fields=False):
+        """(label, url) of what `text` would hit, without touching it: used for confirmations."""
+        def look(page):
+            return self._label(self._find(page, text, fields), text), page.url
+        return self.call(look)
+
     def click(self, text):
         def ck(page):
-            target = page.get_by_text(text, exact=False).first
-            target.click(timeout=8000)
-            return f"Clicked '{text}'."
+            el = self._find(page, text)
+            label = self._label(el, text)
+            el.click(timeout=8000)
+            page.wait_for_timeout(600)
+            return f"Clicked '{label}'."
         return self.call(ck)
+
+    def fill(self, field, value):
+        def fl(page):
+            el = self._find(page, field, fields=True)
+            label = self._label(el, field)
+            el.click(timeout=8000)
+            el.fill("", timeout=5000)
+            el.press_sequentially(value, delay=60)
+            return f"Entered '{value}' in '{label}'."
+        return self.call(fl)
+
+    def press(self, key):
+        def pr(page):
+            page.keyboard.press(key)
+            page.wait_for_timeout(600)
+            return f"Pressed {key}."
+        return self.call(pr)
+
+    def current_url(self):
+        return self.call(lambda page: page.url)
 
     def close(self):
         def cl(page):

@@ -250,10 +250,57 @@ def _browser_orders(t, low):
         return Action("Reloading.", _web(browser.refresh))
     if re.fullmatch(r"close (the )?(browser|skynet browser|chrome window)", low):
         return Action("Terminating browser.", _web(browser.close))
-    m = re.fullmatch(r"click (?:on )?(?:the )?[\"']?(.+?)[\"']?(?: button| link)?", t, flags=re.I)
+
+    # ---- in-page clicks and typing inside Skynet's own browser tab (never the real mouse/keyboard)
+    def page_url():
+        try:
+            return browser.current_url() if browser._ctx else ""
+        except Exception:
+            return ""
+
+    def site(url):
+        return re.sub(r"^https?://(www\.)?", "", url).split("/")[0] or "the page"
+
+    m = re.fullmatch(r"click(?: on)?(?: the)? [\"']?(.+?)[\"']?(?: button| link| icon| tab)?", t, flags=re.I)
     if m:
-        return Action(f"Click '{m.group(1)}' in the browser.", _web(browser.click, m.group(1)), confirm=True)
+        target = m.group(1)
+        if not browser._ctx:
+            return Action("No browser page is open. Say 'open tradingview' or 'open coindcx' first.",
+                          lambda: "Nothing clicked.")
+        try:
+            label, url = browser.describe(target)
+        except Exception as e:
+            msg = f"Not found: {str(e).splitlines()[0][:120]}"
+            return Action(f"Cannot find '{target}' on the page.", lambda msg=msg: msg)
+        risky = bool(MONEY_SITES.search(site(url)) or RISKY.search(target) or RISKY.search(label))
+        return Action(f"Click '{label}' on {site(url)}.", _web(browser.click, target), confirm=risky)
+
+    m = re.fullmatch(r"(?:type|enter|put|set) [\"']?(.+?)[\"']? (?:in|into|as|for)(?: the)? [\"']?(.+?)[\"']?(?: field| box)?",
+                     t, flags=re.I)
+    if m and browser._ctx:
+        value, field = m.group(1), m.group(2)
+        try:
+            label, url = browser.describe(field, fields=True)
+        except Exception as e:
+            msg = f"Not found: {str(e).splitlines()[0][:120]}"
+            return Action(f"Cannot find the field '{field}'.", lambda msg=msg: msg)
+        risky = bool(MONEY_SITES.search(site(url)) or RISKY.search(field) or RISKY.search(label))
+        return Action(f"Enter '{value}' in '{label}' on {site(url)}.", _web(browser.fill, field, value), confirm=risky)
+
+    m = re.fullmatch(r"press (?:the )?(enter|tab|escape|esc|backspace)(?: key)?", low)
+    if m and browser._ctx:
+        key = {"enter": "Enter", "tab": "Tab", "escape": "Escape", "esc": "Escape", "backspace": "Backspace"}[m.group(1)]
+        url = page_url()
+        return Action(f"Press {key} on {site(url)}.", _web(browser.press, key),
+                      confirm=bool(MONEY_SITES.search(site(url))) and key == "Enter")
     return None
+
+
+# Real-money or irreversible words: clicking or typing near these always needs the creator's Y
+RISKY = re.compile(r"\b(buy|sell|long|short|place|order|confirm|submit|withdraw|withdrawal|transfer|deposit|"
+                   r"send|pay|payment|trade|execute|close position|square off|cancel all|leverage|margin|"
+                   r"invest|redeem|sign out|delete|remove)\b", re.I)
+MONEY_SITES = re.compile(r"coindcx|zerodha|kite\.|groww|upstox|angelone|dhan\.co|binance|wazirx", re.I)
 
 
 def _clean(text):
@@ -454,7 +501,8 @@ def parse(text):
         now = datetime.datetime.now()
         return Action("Querying clock.", lambda: now.strftime("Time %I:%M %p. Date %A, %d %B %Y."))
 
-    action = _emergency_orders(t, low) or _system_orders(t, low) or _market_orders(low) or _browser_orders(t, low)
+    action = _emergency_orders(t, low) or _system_orders(t, low) or _market_orders(low) or \
+        _browser_orders(t, low)
     if action:
         return action
 
