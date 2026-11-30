@@ -405,22 +405,33 @@ def _emergency_orders(t, low):
     return None
 
 
+def _split_tf(coin, tf, quote):
+    """'eth daily' / 'btc 1h' typed without 'on': the asset pattern may swallow the timeframe word."""
+    parts = coin.split()
+    if len(parts) == 2 and parts[1] in ("on", "at", "in", "for"):      # 'sol on' + '4h'
+        parts = parts[:1]
+        coin = parts[0]
+    if not tf and len(parts) == 2 and re.fullmatch(TF, parts[1]):
+        coin, tf = parts[0], parts[1]
+    return coin, tf or "4h", quote
+
+
 def _market_orders(low):
     sizing = _sizing(low) or _paper_orders(low) or _alert_orders(low) or _news_orders(low)
     if sizing:
         return sizing
     m = re.fullmatch(rf"(?:analy[sz]e|technical analysis (?:of|for)|ta (?:of|for)?)\s+{ASSET}"
-                     rf"(?:\s+(?:on|at|in)\s+(?:the\s+)?{TF}(?:\s+chart|\s+timeframe)?)?(?:\s+in\s+(inr|usdt))?", low)
+                     rf"(?:\s+(?:(?:on|at|in|for)\s+)?(?:the\s+)?{TF}(?:\s+chart|\s+timeframe)?)?(?:\s+in\s+(inr|usdt))?", low)
     if m:
         import analyst
-        coin, tf, quote = m.group(1), m.group(2) or "4h", m.group(3)
+        coin, tf, quote = _split_tf(m.group(1), m.group(2), m.group(3))
         return Action(f"Analyzing {coin.upper()} on {tf}.", _web(analyst.analyze, coin, tf, quote),
                       analyze=True, prompt=ANALYZE_PROMPT, activity="COMPUTING INDICATORS")
     m = re.fullmatch(rf"(?:forecast|predict(?:ion)?(?: for)?|swarm(?: council)?(?: on| for)?|council(?: on| for)?)\s+"
-                     rf"{ASSET}(?:\s+(?:on|at|in)\s+(?:the\s+)?{TF}(?:\s+chart|\s+timeframe)?)?(?:\s+in\s+(inr|usdt))?", low)
+                     rf"{ASSET}(?:\s+(?:(?:on|at|in|for)\s+)?(?:the\s+)?{TF}(?:\s+chart|\s+timeframe)?)?(?:\s+in\s+(inr|usdt))?", low)
     if m:
         import swarm
-        coin, tf, quote = m.group(1), m.group(2) or "4h", m.group(3)
+        coin, tf, quote = _split_tf(m.group(1), m.group(2), m.group(3))
         return Action(f"Convening the swarm council on {coin.upper()} {tf}. Five agents. Stand by.",
                       _web(lambda: swarm.forecast(coin, tf, quote, progress=_council_progress)),
                       analyze=True, prompt=FORECAST_PROMPT,

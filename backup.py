@@ -50,8 +50,12 @@ def visibility():
         return "unknown"
 
 
-def backup():
-    """Commit the current encrypted journal to the backup branch and push it. Returns a report."""
+BUNDLE = "skynet.skynetbk"       # the full survival bundle (code + all memory), see survival.py
+
+
+def backup(key=None, force=False):
+    """Commit the encrypted journal (and, with the journal key, the full survival bundle) to the backup
+    branch and push it. Returns a report."""
     path = journal.FILE
     if not os.path.exists(path):
         return "No memory to back up yet."
@@ -66,15 +70,38 @@ def backup():
         return "Backup postponed: could not confirm the repository is private (offline?)."
 
     blob = _git("hash-object", "-w", path).stdout.strip()
+    entries = f"100644 blob {blob}\t{NAME}\n"
+    bundled = ""
+    make_bundle, fp = False, ""
+    if key:
+        import survival
+        make_bundle, fp = survival.due("github", force)
+    if not make_bundle:
+        # keep the last bundle in the new commit (journal-only change, or nothing to add)
+        parent = _git("rev-parse", "--verify", "-q", f"refs/heads/{BRANCH}").stdout.strip()
+        prev = _git("rev-parse", "-q", "--verify", f"{parent}:{BUNDLE}").stdout.strip() if parent else ""
+        if prev:
+            entries += f"100644 blob {prev}\t{BUNDLE}\n"
+    else:
+        data, manifest = survival.build(key)
+        bundle_blob = _git("hash-object", "-w", "--stdin", data=data, text=False).stdout.decode().strip()
+        stored = _git("cat-file", "blob", bundle_blob, text=False).stdout           # read back and check
+        if bundle_blob and survival.verify(stored, key):
+            entries += f"100644 blob {bundle_blob}\t{BUNDLE}\n"
+            survival.mark("github", fp)
+            bundled = f" + full survival bundle ({len(manifest['files'])} files, verified)"
+        else:
+            bundled = " (survival bundle failed verification: journal only)"
     # bytes, not text: on Windows text mode would turn "\n" into "\r\n" and corrupt the file name
-    tree = _git("mktree", data=f"100644 blob {blob}\t{NAME}\n".encode(), text=False).stdout.decode().strip()
+    tree = _git("mktree", data="".join(sorted(entries.splitlines(True), key=lambda l: l.split("\t")[1])).encode(),
+                text=False).stdout.decode().strip()
     parent = _git("rev-parse", "--verify", "-q", f"refs/heads/{BRANCH}").stdout.strip()
     if parent and _git("rev-parse", f"{parent}^{{tree}}").stdout.strip() == tree:
         pushed = _git("push", "-q", "origin", BRANCH)
-        return "Memory backup already current." if pushed.returncode == 0 else \
+        return "GitHub backup already current." if pushed.returncode == 0 else \
             f"Backup push failed: {pushed.stderr.strip()[:160]}"
     stamp = time.strftime("%Y-%m-%d %H:%M")
-    args = ["commit-tree", tree, "-m", f"Encrypted memory backup {stamp}"]
+    args = ["commit-tree", tree, "-m", f"Encrypted survival backup {stamp}"]
     if parent:
         args[2:2] = ["-p", parent]
     commit = _git(*args).stdout.strip()
@@ -84,7 +111,17 @@ def backup():
     pushed = _git("push", "-q", "origin", BRANCH)
     if pushed.returncode != 0:
         return f"Backup saved locally but the push failed: {pushed.stderr.strip()[:160]}"
-    return f"Memory backed up to GitHub ({slug}, branch {BRANCH}) at {stamp}."
+    return f"Backed up to GitHub ({slug}, branch {BRANCH}) at {stamp}: journal{bundled}."
+
+
+def fetch_bundle():
+    """The latest survival bundle from GitHub (bytes), or None."""
+    if not repo_slug():
+        return None
+    if _git("fetch", "-q", "origin", f"{BRANCH}:refs/remotes/origin/{BRANCH}").returncode != 0:
+        return None
+    data = _git("show", f"origin/{BRANCH}:{BUNDLE}", text=False)
+    return data.stdout if data.returncode == 0 and data.stdout else None
 
 
 def restore(force=False):

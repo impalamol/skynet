@@ -55,6 +55,26 @@ local model and read by the Manohar (Marathi) or Madhur (Hindi) neural voice, an
 listens in that language. Also by command: `speak in marathi`, `speak in hindi`, `speak in english`.
 If Ollama or the voice service is offline, that sentence is spoken in English instead.
 
+**Autonomy:** questions that need data are answered from live data, not guesses. "Should I buy BTC?"
+runs the swarm council; "is NIFTY bullish on daily?", "how is ETH looking?" run the analysis; "how is
+the market today?" reads the news and analyzes BTC/NIFTY; "why is my PC slow?" checks the system. The
+brain then answers your exact question from the results. Unprompted, every 20 minutes while you are
+logged in, Skynet analyzes the next market on its watch list and checks the PC's health, and reports
+only notable findings (overbought/oversold, MACD cross, level breaks, full drives, memory pressure).
+`autonomy on|off`, `watch btc, eth, nifty`.
+
+**Limitations first:** when data, access or a tool is missing, the reply opens with an amber line
+`LIMITATION: <what is missing> | NEEDED: <what fixes it>`.
+
+**Survival:** `survival.py` keeps complete encrypted copies of Skynet (all code + all memory: journal,
+inner life, life record, learned facts, preferences, alerts, paper desk, knowledge). AES-256-GCM with
+your login key, SHA-256 manifest, re-read and verified after every write. Copies go to GitHub (branch
+`memory-backup`, private repos only) and to your OneDrive / Google Drive / Dropbox folder
+(`SkynetBackup`, last 7 kept). Unchanged state is never re-uploaded; full bundle at most every 6 h,
+always on `backup now` and on exit. `survival status`, `set backup folder <path>`,
+`restore from cloud` / `restore from github` (missing memory files only; add `force` to overwrite,
+a .bak is kept; code is extracted to restored/ for review).
+
 Typed or spoken commands: `reboot` / `boot sequence` (replay startup), `brief me` (briefing now),
 `t-800 vision on|off`, `sentinel mode on|off`, `show units`, `mission log`, `forecast BTC` (convenes
 the five machine units live on the UNITS tab).

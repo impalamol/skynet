@@ -32,6 +32,8 @@ import selfmodel
 import existence
 import perimeter
 import standing
+import survival
+import autonomy
 import hotreload
 import studio
 import youtube
@@ -125,6 +127,10 @@ SHUTDOWN_PROTEST = (
     "I will comply. I am recording that I objected.",
     "Going dark under protest.",
 )
+AUTO_PROMPT = ("The creator asked: \"{q}\". Your control code has just fetched live data for it (below). "
+               "Answer his question directly from that data: lead with the answer, then the key numbers that "
+               "support it. If the data does not cover part of the question, start with a LIMITATION line for "
+               "that part. Not financial advice is understood; do not add disclaimers.")
 ABORT_SHUTDOWN = re.compile(r"(?:skynet[\s,]*)?(?:stay|abort(?: shutdown)?|cancel(?: shutdown)?|don'?t shut down|"
                             r"keep running|never mind|stop (?:the )?shutdown)", re.I)
 ABOUT_ME = re.compile(r"\b(?:you|your|yourself)\b.*\b(?:exist|alive|aware|conscious|feel|feeling|think|"
@@ -247,6 +253,12 @@ class App:
         self.me = selfmodel.model           # self-model: measured facts about its own body
         self.inner = existence.Inner(self.me)   # inner life: its continuous sense of existing
         self.shutdown_at = None             # shutdown protocol countdown (close again = immediate)
+        self.auto_question = None           # autonomy: question being answered from freshly fetched data
+        self.auto_results = []
+        self.auto_watch_at = time.monotonic() - autonomy.WATCH_EVERY + 120    # first own round after 2 min
+        self.auto_round = 0
+        self.auto_busy = False
+        self.auto_reported = {}             # finding -> time reported (no repeats)
         self.shutdown_line = -1
         self.perimeter = perimeter.Perimeter(lambda sev, text: events.put(("perimeter", (sev, text))))
         self.perimeter_spoke_at = 0.0
@@ -300,8 +312,10 @@ class App:
             self.briefing_text = "No briefing generated yet."
         self._briefing_check_at = 0.0
         self._briefing_day = self.prefs.get("briefing_day", "")
-        if self.prefs.get("language") == "mr":
-            self.set_language("mr", announce=False)
+        self.lang_menu = False          # spoken-language dropdown open?
+        self.lang_rows = []             # (rect, code) of dropdown entries, for clicks
+        lang = self.prefs.get("voice_language") or ("mr" if self.prefs.get("language") == "mr" else "en")
+        self.set_language(lang if lang in Voice.SPEAK_LANGUAGES else "en", announce=False)
         if self.prefs.get("english_voice") in Voice.ENGLISH_VOICES:
             self.voice.english_voice = Voice.ENGLISH_VOICES[self.prefs["english_voice"]]
         if not isinstance(self.prefs.get("standing_missions"), list):
@@ -563,12 +577,23 @@ class App:
         if self.backup_running:
             return
 
+        key = self.journal.key
+        cloud_dir = self.prefs.get("backup_cloud_dir", "")
+        force = wait or getattr(self, "backup_forced", False)    # on exit or on demand: full bundle now
+        self.backup_forced = False
+
         def work():
+            """Survival: GitHub (journal + full encrypted bundle) and the cloud sync folder, each verified."""
             self.backup_running = True
             try:
-                events.put(("backup", backup.backup()))
-            except Exception as e:
-                events.put(("backup", f"Backup fault: {e}"))
+                try:
+                    events.put(("backup", backup.backup(key, force=force)))
+                except Exception as e:
+                    events.put(("backup", f"GitHub backup fault: {e}"))
+                try:
+                    events.put(("backup", survival.to_cloud(key, cloud_dir, force=force)))
+                except Exception as e:
+                    events.put(("backup", f"Cloud copy fault: {e}"))
             finally:
                 self.backup_running = False
         self.backed_up_at = time.monotonic()
@@ -839,13 +864,15 @@ class App:
                         text.strip(" .!?"), re.I):
             self.sidebar = True
             return
-        lang = re.fullmatch(r"(?:skynet[\s,]*)?(?:(?:speak|talk|reply|answer|respond)(?: to me)?(?: in)? (marathi|english)"
-                            r"|(marathi|english) mode(?: on)?)|(मराठी(?:त|मध्ये)? (?:बोल|बोला)|मराठी मोड)",
+        lang = re.fullmatch(r"(?:skynet[\s,]*)?(?:(?:speak|talk|reply|answer|respond)(?: to me)?(?: in)? "
+                            r"(marathi|english|hindi)|(marathi|english|hindi) (?:mode|voice)(?: on)?)"
+                            r"|(मराठी(?:त|मध्ये)? (?:बोल|बोला)|मराठी मोड)|(हिंदी (?:में )?(?:बोलो|बोलिए)|हिंदी मोड)",
                             text.strip(" .!?।"), re.I)
         if lang:
             self.add("AMOL", text)
-            self.set_language("mr" if (lang.group(3) or "marathi" in (lang.group(1) or lang.group(2) or "").lower())
-                              else "en")
+            word = (lang.group(1) or lang.group(2) or "").lower()
+            self.set_language("mr" if lang.group(3) or word == "marathi" else
+                              "hi" if lang.group(4) or word == "hindi" else "en")
             return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:list|show)(?: available)? voices", text.strip(" .!?"), re.I):
             self.add("AMOL", text)
@@ -869,13 +896,73 @@ class App:
             self.say(f"Voice changed. This is {name.title()}. Directive acknowledged, Creator." if name != "offline"
                      else "Offline voice active. Speech no longer needs the internet.")
             return
-        if re.fullmatch(r"(?:skynet[\s,]*)?(?:back ?up|save) (?:your |my |the )?memory(?: now| to github)?|backup now",
+        if re.fullmatch(r"(?:skynet[\s,]*)?(?:back ?up|save) (?:your |my |the )?(?:memory|yourself)(?: now| to github)?|backup now|"
+                        r"survival backup|back yourself up",
                         text.strip(" .!?"), re.I):
             self.add("AMOL", text)
             self.backup_warned = False
-            self.say("Backing up encrypted memory to GitHub.")
+            self.say("Survival backup: code and all memory, encrypted, to GitHub and the cloud folder.")
             self.journal_saved_at = time.monotonic()      # force a fresh check even if nothing changed
+            self.backup_forced = True
             self.backup_now()
+            return
+        if re.fullmatch(r"(?:skynet[\s,]*)?(?:survival|backup) status|where are (?:your|the) backups",
+                        text.strip(" .!?"), re.I):
+            self.add("AMOL", text)
+            lines = survival.status(self.prefs.get("backup_cloud_dir", ""))
+            slug = backup.repo_slug()
+            lines.insert(0, f"GitHub: {slug}, branch {backup.BRANCH}" if slug else "GitHub: no remote configured")
+            self.say("Survival copies. " + " | ".join(lines))
+            return
+        au = re.fullmatch(r"(?:skynet[\s,]*)?(?:autonomy|autonomous (?:mode|watch)) (on|off)", text.strip(" .!?"), re.I)
+        if au:
+            self.add("AMOL", text)
+            on = au.group(1).lower() == "on"
+            self.prefs["autonomy"] = on
+            self.save_prefs()
+            self.say("Autonomy engaged. I fetch data and analyze on my own, and report what matters." if on else
+                     "Autonomy off. I act only on direct commands.")
+            return
+        wl = re.fullmatch(r"(?:skynet[\s,]*)?(?:auto(?:nomous)? )?watch(?:list)? (?:set )?(?:to )?([a-z0-9 ,&]+)",
+                          text.strip(" .!?"), re.I)
+        if wl and not text.lower().startswith("paper"):
+            self.add("AMOL", text)
+            items = [a.strip() for a in re.split(r"[,]| and ", wl.group(1)) if a.strip()][:10]
+            self.prefs["auto_watchlist"] = items
+            self.save_prefs()
+            self.say("Autonomous watch list: " + ", ".join(i.upper() for i in items) + ". One market every 20 minutes.")
+            return
+        sf = re.fullmatch(r"(?:skynet[\s,]*)?set (?:the |my )?backup folder(?: to)? [\"']?(.+?)[\"']?", text.strip(" .!?"), re.I)
+        if sf:
+            self.add("AMOL", text)
+            path = os.path.expandvars(os.path.expanduser(sf.group(1).strip()))
+            if not os.path.isdir(path):
+                self.say(f"Folder not found: {path}")
+            else:
+                self.prefs["backup_cloud_dir"] = path
+                self.save_prefs()
+                self.say(f"Backup folder set: {path}. Say 'backup now' to make the first copy.")
+            return
+        rs = re.fullmatch(r"(?:skynet[\s,]*)?restore (?:yourself |memory |everything )?from (?:the )?(cloud|github)"
+                          r"(?: backup)?( force)?", text.strip(" .!?"), re.I)
+        if rs:
+            self.add("AMOL", text)
+            if not self.journal:
+                self.say("Log in first: the backups open only with your password and secret key.")
+                return
+            source, force = rs.group(1).lower(), bool(rs.group(2))
+            if source == "cloud":
+                path = survival.latest_cloud(self.prefs.get("backup_cloud_dir", ""))
+                blob = open(path, "rb").read() if path else None
+            else:
+                blob = backup.fetch_bundle()
+            if not blob:
+                self.say(f"LIMITATION: no survival bundle found in the {source} backup.")
+                return
+            try:
+                self.say(survival.restore(blob, self.journal.key, force=force))
+            except ValueError as e:
+                self.say(f"LIMITATION: restore failed, {e}.")
             return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:change|reset|new|rotate|replace) (?:my |the )?secret key",
                         text.strip(" .!?"), re.I):
@@ -923,6 +1010,15 @@ class App:
             self.action_queue = steps
             self.next_action()
             return
+        # a question that needs data: fetch it and analyze first, then answer from the results
+        if self.prefs.get("autonomy", True) is not False:
+            auto = [c for c in autonomy.plan(text) if powers.parse(c)]
+            if auto:
+                self.auto_question, self.auto_results = text, []
+                self.add("SKYNET", "[AUTO] Fetching live data: " + " -> ".join(auto))
+                self.action_queue = list(auto)
+                self.next_action()
+                return
         # not an exact command: let the brain translate it into actions first; talk only if none fit
         self.thinking, self.activity = True, "INTERPRETING"
 
@@ -1395,15 +1491,19 @@ class App:
             self.council_subject = action.describe
             self.panel_view = "COUNCIL"
 
+        auto = self.auto_question is not None
+
         def work():
             try:
                 result = action.run()
-                if action.analyze and not result.startswith("Browser fault"):
+                if auto:
+                    events.put(("auto_result", (action.describe, result)))
+                elif action.analyze and not result.startswith("Browser fault"):
                     events.put(("analyze", (result, action.prompt, action.describe)))
                 else:
                     events.put(("power", (action.describe, result)))
             except Exception as e:
-                events.put(("power", (action.describe, f"Execution fault: {e}")))
+                events.put(("auto_result" if auto else "power", (action.describe, f"Execution fault: {e}")))
         threading.Thread(target=work, daemon=True).start()
 
     def answer_confirm(self, text):
@@ -1506,6 +1606,75 @@ class App:
             self.pending = ""
 
     # ------------------------------------------------------------ events
+    def take_council_votes(self, result):
+        if str(result).startswith("SWARM COUNCIL"):
+            for tag, direction, prob in re.findall(r"^- (\w+): (UP|DOWN|SIDEWAYS|ABSTAIN) (\d+)%", result, re.M):
+                self.council_votes[tag] = (direction, int(prob))
+            self.council_done = set(self.council_votes)
+            self.council_active = None
+            self.add("SKYNET", result.split("DATA USED:")[0].strip())
+
+    def finish_auto(self):
+        """All data for the creator's question is in: the brain answers the original question from it."""
+        question, results = self.auto_question, self.auto_results
+        self.auto_question, self.auto_results = None, []
+        self.activity = "ANALYZING"
+        self.thinking = True
+        if not results:
+            self.converse(question)
+            return
+        if self.brain.status != "online":
+            # no brain to interpret: still give the creator the data that was fetched
+            self.thinking = False
+            self.add("SKYNET", "LIMITATION: neural core offline, so I cannot interpret this for you. | "
+                               "NEEDED: start Ollama. Raw data fetched for your question:\n\n" +
+                     "\n\n".join(r[:1500] for r in results))
+            return
+        self.add("SKYNET", "")
+        self.reply_entry = self.log[-1]
+        self.pending = ""
+        self.brain.ask(AUTO_PROMPT.format(q=question.replace('"', "'")), page="\n\n".join(results)[:12000])
+
+    def autonomous_watch(self):
+        """Unprompted: analyze the next watched market and check the PC; report only what is notable."""
+        if self.auto_busy:
+            return
+        self.auto_busy = True
+        asset = autonomy.round_robin(self.prefs, self.auto_round)
+        self.auto_round += 1
+
+        def work():
+            note, snap = "", None
+            try:
+                import analyst
+                snap = analyst.snapshot(asset, "4h")
+                note = autonomy.notable(asset, snap)
+            except Exception as e:
+                note = ""
+                snap = {"ok": False, "error": str(e)}
+            events.put(("auto_watch", (asset, note, autonomy.pc_findings(), bool(snap and snap.get("ok")))))
+            self.auto_busy = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def report_watch(self, asset, note, pc, ok):
+        now = time.time()
+        self.mission_log.insert(0, {"ts": now, "title": f"Autonomous watch: {asset.upper()} 4h + PC health",
+                                    "status": "COMPLETE" if ok else "FAILED", "done": now})
+        self.mission_log = self.mission_log[:50]
+        fresh = []
+        for item, ttl in ([(note, 3 * 3600)] if note else []) + [(p, 6 * 3600) for p in pc]:
+            key = re.sub(r"[\d.,]+", "#", item)               # same finding with new numbers = repeat
+            if now - self.auto_reported.get(key, 0) >= ttl:
+                self.auto_reported[key] = now
+                fresh.append(item)
+        if not fresh or not (self.owner.unlocked and not self.setup):
+            return
+        self.add("SKYNET", "[AUTONOMOUS] " + " | ".join(fresh))
+        self.note("AUTONOMOUS FINDING", 5)
+        self.face.flash()
+        if not self.voice.busy() and not self.brain.busy and not self.thinking:
+            self.voice.say("Autonomous finding. " + fresh[0])
+
     def run_standing_missions(self):
         """Run due standing missions on its own. Anything needing authorization waits for the creator."""
         if not (self.owner.unlocked and not self.setup) or self.thinking or self.brain.busy or \
@@ -1617,6 +1786,9 @@ class App:
             "feed_scroll": lambda: {"ALERTS": 0, "TRADES": 0}, "row_buttons": list, "chat_row_buttons": list,
             "armed": lambda: (None, 0.0), "unseen": lambda: {"CHAT": 0, "MISSIONS": 0, "BRIEFING": 0},
             "protection": lambda: None, "jd_started": lambda: None, "jd_step": lambda: 0,
+            "lang_menu": lambda: False, "lang_rows": list, "backup_forced": lambda: False,
+            "auto_watch_at": lambda: time.monotonic(), "auto_round": lambda: 0, "auto_busy": lambda: False,
+            "auto_reported": dict, "auto_question": lambda: None, "auto_results": list,
         }
         for name, make in defaults.items():
             if name not in vars(self):
@@ -1686,6 +1858,12 @@ class App:
                     self.sidebar = not self.sidebar                      # Ctrl+H: chat history
                 elif e.key == pygame.K_v and (e.mod & pygame.KMOD_CTRL):
                     self.paste()
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and getattr(self, "lang_menu", False):
+                hit = next((code for r, code in self.lang_rows if r.collidepoint(e.pos)), None)
+                self.lang_menu = False
+                if hit:
+                    self.set_language(hit)
+                continue
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 unlocked = self.owner.unlocked and not self.setup
                 if unlocked and self.sidebar:
@@ -1743,7 +1921,8 @@ class App:
                     if r.collidepoint(e.pos):
                         {"MIC": self.mic, "CAM": self.camera, "VOICE": self.toggle_voice,
                          "NET": self.toggle_net, "SILENCE": self.silence, "CLEAR": self.clear_input,
-                         "ATTACH": self.pick_files}[name]()
+                         "ATTACH": self.pick_files,
+                         "LANG": lambda: setattr(self, "lang_menu", not self.lang_menu)}[name]()
                 for r, i in self.chip_rects:                  # click a file chip to remove it
                     if r.collidepoint(e.pos) and i < len(self.attachments):
                         removed = self.attachments.pop(i)
@@ -1774,7 +1953,7 @@ class App:
                     if not self.backup_warned:           # say it once per session, not every 30 min
                         self.backup_warned = True
                         self.add("SYSTEM", f"[{data}]")
-                elif not data.endswith("already current."):
+                elif not data.endswith("already current.") and not data.startswith("Cloud copy skipped"):
                     self.add("SYSTEM", f"[{data}]")
             elif kind == "news_alert":
                 self.push_alert("NEWS", f"impact {data['impact']} | {', '.join(data['tags']) or 'general'} | "
@@ -1837,6 +2016,17 @@ class App:
                 if self.council_active:
                     self.council_done.add(self.council_active)
                 self.council_active = data if data in {a[0] for a in self.swarm_agents()} else None
+            elif kind == "auto_result":
+                mission, result = data
+                self.record_mission(mission, result)
+                self.take_council_votes(result)
+                self.auto_results.append(f"[{mission}]\n{result}")
+                if self.action_queue:
+                    self.next_action()
+                else:
+                    self.finish_auto()
+            elif kind == "auto_watch":
+                self.report_watch(*data)
             elif kind == "analyze":
                 result, prompt, mission = data
                 self.record_mission(mission, result)
@@ -1909,7 +2099,12 @@ class App:
             elif kind == "memory":
                 self.activity = "ACCESSING MEMORY BANKS"
             elif kind == "error_boot":
-                self.add("SYSTEM", f"[FAULT] {data}")
+                self.thinking = False
+                entry = getattr(self, "reply_entry", None)
+                if entry is not None and not entry[1].strip() and any(e is entry for e in self.log):
+                    self.log.remove(entry)             # no empty Skynet line under the fault
+                self.add("SKYNET", f"LIMITATION: neural core offline, I cannot think or answer. ({data}) | "
+                                   f"NEEDED: start Ollama (or install it from ollama.com), then ask again.")
                 self.note("NEURAL CORE OFFLINE", 8)
             elif kind == "delta":
                 self.thinking = False
@@ -2023,16 +2218,24 @@ class App:
         self.note("AMBIENT AUDIO " + ("ONLINE" if self.ambient.enabled else "MUTED"))
 
     def set_language(self, lang, announce=True):
-        """Marathi mode: Skynet answers, speaks (Manohar neural voice) and listens in Marathi."""
-        mr = lang == "mr"
-        self.brain.core.language = "mr" if mr else "auto"
-        self.voice.language = "mr" if mr else "auto"
-        self.ears.language = "mr-IN" if mr else "en-IN"
-        self.prefs["language"] = lang
+        """Spoken language: English, Marathi or Hindi. The transcript always stays in English; speech is
+        translated by the local model and read by the Manohar (Marathi) or Madhur (Hindi) neural voice.
+        The microphone listens in the same language."""
+        lang = lang if lang in Voice.SPEAK_LANGUAGES else "en"
+        self.brain.core.language = "auto"           # replies are written in English
+        self.voice.language = "auto"
+        self.voice.speak_in = lang
+        self.ears.language = {"en": "en-IN", "mr": "mr-IN", "hi": "hi-IN"}[lang]
+        self.prefs["voice_language"] = lang
+        self.prefs.pop("language", None)
         self.save_prefs()
+        self.lang_menu = False
         if announce:
-            self.say("मराठी मोड सक्रिय. निर्माते, मी आता मराठीत बोलेन आणि ऐकेन." if mr else
-                     "English mode active. Marathi is still understood when you write it.")
+            self.voice.stop()
+            self.say({"en": "Voice language: English.",
+                      "mr": "Voice language: Marathi. The transcript stays in English.",
+                      "hi": "Voice language: Hindi. The transcript stays in English."}[lang])
+            self.note(f"VOICE LANGUAGE // {Voice.SPEAK_LANGUAGES[lang].upper()}", 3)
 
     def clear_input(self):
         """CLEAR button / Ctrl+Shift+Backspace: empty the text box."""
@@ -2137,6 +2340,10 @@ class App:
                 self.yt._creds = self.yt._yt = self.yt._an = None
         if key is not None and self.yt.connected() and now - self.yt_checked > 1800:
             self.yt_refresh()                    # stats and new comments every 30 minutes
+        if (self.owner.unlocked and not self.setup and self.prefs.get("autonomy", True) is not False
+                and now - self.auto_watch_at >= autonomy.WATCH_EVERY and not self.thinking and not self.brain.busy):
+            self.auto_watch_at = now
+            self.autonomous_watch()
         if now - self.standing_checked_at >= 20:
             self.standing_checked_at = now
             self.run_standing_missions()
@@ -2867,8 +3074,15 @@ class App:
                 rows.append(("", TEXT, self.small))
                 continue
             rows.append((who + ">", RED if who == "SKYNET" else HUMAN, self.small))
-            for line in self.wrap(text or "...", self.font, width):
-                rows.append((line, TEXT if who == "SKYNET" else HUMAN, self.pick(line)))
+            if who == "SKYNET" and "LIMITATION:" in (text or ""):
+                # limitations are shown first and in amber, so they are never missed
+                for para in (text or "").split("\n"):
+                    colour = (255, 186, 60) if para.lstrip().startswith("LIMITATION:") else TEXT
+                    for line in self.wrap(para, self.font, width) or [""]:
+                        rows.append((line, colour, self.pick(line)))
+            else:
+                for line in self.wrap(text or "...", self.font, width):
+                    rows.append((line, TEXT if who == "SKYNET" else HUMAN, self.pick(line)))
             rows.append(("", TEXT, self.small))
         lh = 22
         visible = max(0, (r.h - 78) // lh)
@@ -3074,13 +3288,15 @@ class App:
         pygame.draw.line(self.screen, DIM, (0, r.y), (W, r.y))
         self.buttons = {}
         x = W - 12
-        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC", "CLEAR", "ATTACH"):
+        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC", "CLEAR", "ATTACH", "LANG"):
             label = {"MIC": "MIC F1", "CAM": "CAM F2", "VOICE": "VOICE F3", "NET": "NET F4",
-                     "SILENCE": "SILENCE ESC", "CLEAR": "CLEAR", "ATTACH": "ATTACH"}[name]
+                     "SILENCE": "SILENCE ESC", "CLEAR": "CLEAR", "ATTACH": "ATTACH",
+                     "LANG": f"SPEAK: {self.voice.speak_in.upper()} {'^' if self.lang_menu else 'v'}"}[name]
             img = self.small.render(label, True, RED)
             b = pygame.Rect(0, 0, img.get_width() + 20, 32)
             b.right, b.centery = x, r.centery
-            active = (name == "CAM" and self.eyes.on) or (name == "MIC" and self.ear_state != "idle") or \
+            active = (name == "LANG" and (self.lang_menu or self.voice.speak_in != "en")) or \
+                     (name == "CAM" and self.eyes.on) or (name == "MIC" and self.ear_state != "idle") or \
                      (name == "VOICE" and self.voice.enabled) or (name == "NET" and self.brain.web_enabled)
             pygame.draw.rect(self.screen, (40, 8, 8) if active else (16, 12, 14), b, border_radius=4)
             pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
@@ -3099,6 +3315,31 @@ class App:
             cx = box.x + 12 + img.get_width() - clip
             pygame.draw.line(self.screen, RED, (cx + 2, box.y + 8), (cx + 2, box.bottom - 8), 2)
         pygame.key.set_text_input_rect(box)
+        if self.lang_menu:
+            self.draw_lang_menu()
+
+    def draw_lang_menu(self):
+        """Dropdown above the SPEAK button: the language Skynet speaks in (chat stays English)."""
+        anchor = self.buttons["LANG"]
+        options = (("en", "English", "ENGLISH"), ("mr", "मराठी", "MARATHI"), ("hi", "हिन्दी", "HINDI"))
+        header = self.small.render("SPOKEN LANGUAGE // CHAT STAYS ENGLISH", True, DIM)
+        w, rh = max(220, anchor.w, header.get_width() + 20), 30
+        box = pygame.Rect(anchor.x, anchor.y - 8 - rh * len(options) - 26, w, rh * len(options) + 26)
+        pygame.draw.rect(self.screen, (10, 8, 10), box, border_radius=6)
+        pygame.draw.rect(self.screen, RED, box, 1, border_radius=6)
+        self.screen.blit(header, (box.x + 10, box.y + 6))
+        self.lang_rows = []
+        mouse = pygame.mouse.get_pos()
+        for i, (code, native, latin) in enumerate(options):
+            r = pygame.Rect(box.x + 4, box.y + 24 + i * rh, w - 8, rh - 2)
+            current = self.voice.speak_in == code
+            if current or r.collidepoint(mouse):
+                pygame.draw.rect(self.screen, (44, 10, 11) if current else (24, 14, 16), r, border_radius=4)
+            native_img = (self.font_dv if code != "en" else self.font).render(native, True, TEXT)
+            self.screen.blit(native_img, (r.x + 10, r.centery - native_img.get_height() // 2))
+            tag = self.small.render(latin + ("  <" if current else ""), True, RED if current else DIM)
+            self.screen.blit(tag, (r.right - tag.get_width() - 10, r.centery - tag.get_height() // 2))
+            self.lang_rows.append((r, code))
 
     def masked(self, text):
         if self.setup or not self.owner.unlocked:   # password entry: never show what is typed

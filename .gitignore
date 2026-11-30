@@ -34,3 +34,6 @@ learning.json
 learning.json.tmp
 learned.enc
 learned.enc.tmp
+survival-state.json
+restored/
+*.bak

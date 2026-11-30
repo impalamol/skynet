@@ -295,7 +295,14 @@ class Voice:
         "prabhat": "en-IN-PrabhatNeural", "william": "en-AU-WilliamMultilingualNeural", "offline": "offline",
     }
 
+    # spoken language chosen in the dropdown: the transcript stays English, speech is translated
+    SPEAK_LANGUAGES = {"en": "English", "mr": "Marathi", "hi": "Hindi"}
+    INDIC_STYLE = {"rate": "-8%", "pitch": "-14Hz"}     # Manohar / Madhur, a little lower and slower
+    speak_in = "en"
+
     def __init__(self):
+        self.speak_in = "en"
+        self._translations = {}     # (lang, text) -> translation, so repeated lines are instant
         self.enabled = True
         self.available = True
         self.speaking = False
@@ -312,7 +319,12 @@ class Voice:
         if not (self.enabled and self.available and text):
             return
         lang = indic_language(text)
-        if lang:
+        if not lang and getattr(self, "speak_in", "en") in ("mr", "hi"):
+            # English text, Marathi/Hindi speech: translate with the local model, then the neural voice.
+            # The future fails (and SAPI reads the English) if the brain or the voice service is offline.
+            future = self._synth.submit(self._translated_neural, text, self.speak_in)
+            self._q.put((self._gen, text, future))
+        elif lang:
             if self.language == "mr":
                 lang = "mr"
             future = self._synth.submit(self._neural, text, NEURAL_VOICES[lang])
@@ -322,6 +334,39 @@ class Voice:
             self._q.put((self._gen, text, future))
         else:
             self._q.put((self._gen, text, None))
+
+    TRANSLATE = ("Translate the user's English text into natural, spoken {name}, written in Devanagari "
+                 "script. It will be read aloud by a voice. Keep names (Skynet, Amol), tickers (BTC, NIFTY, "
+                 "RSI) and numbers as they are. Keep the cold, precise machine tone. Output only the "
+                 "translation, nothing else.")
+
+    def translate(self, text, lang):
+        """English -> Marathi / Hindi with the local Ollama model. Raises if the brain is unreachable."""
+        cache = self.__dict__.setdefault("_translations", {})
+        key = (lang, text)
+        if key in cache:
+            return cache[key]
+        import json
+        import urllib.request
+        body = {"model": brain_mod.MODEL, "stream": False, "keep_alive": "2h",
+                "options": {"num_ctx": brain_mod.CTX, "temperature": 0, "num_predict": 400},
+                "messages": [{"role": "system", "content": self.TRANSLATE.format(name=self.SPEAK_LANGUAGES[lang])},
+                             {"role": "user", "content": text}]}
+        req = urllib.request.Request(brain_mod.URL + "/api/chat", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            out = json.loads(r.read())["message"]["content"]
+        out = re.sub(r"^\s*(?:translation|अनुवाद|भाषांतर)\s*[:：]\s*", "", out.strip(), flags=re.I).strip(' "“”')
+        if not DEVANAGARI.search(out):
+            raise RuntimeError("translation not in Devanagari")
+        if len(cache) > 400:
+            cache.clear()
+        cache[key] = out
+        return out
+
+    def _translated_neural(self, text, lang):
+        spoken = self.translate(text, lang)
+        return self._neural(spoken, NEURAL_VOICES[lang], **self.INDIC_STYLE)
 
     # ------------------------------------------------------------ neural voices (English, Marathi, Hindi)
     @staticmethod
