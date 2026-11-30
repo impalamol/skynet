@@ -22,10 +22,24 @@ _CURRENT = re.compile(r"\b(latest|news|today|tonight|yesterday|this (week|month|
                       r"launch(ed)?|update|trending|stock|share price|20[2-3]\d)\b", re.I)
 
 
+# the creator explicitly asks to use the internet ("access internet", "check online", "from the web")
+_ONLINE = re.compile(
+    r"(?:\b(?:access|use|open|connect to|go on|get on|check|search|browse|look on|look it up on|find on|"
+    r"go to|surf|scan)\s+(?:the\s+)?(?:internet|web|net)\b|\bgo online\b|\bget online\b|"
+    r"\b(?:on|from|via|using|through|over)\s+(?:the\s+)?(?:internet|web|net)\b|\b(?:check|search|look|find)"
+    r"(?:\s+it)?\s+online\b|\bonline\s+(?:search|check)\b|\binternet\s+(?:search|access)\b|"
+    r"\bweb\s+search\b|\binternet\s*(?:se|var|vr|pe|par)\b)", re.I)
+_FILLER = re.compile(r"^(?:and|then|to|for|about|please|now|,|\.|-|&)+\s*|\s*(?:and|then|please|now|,|\.)+$", re.I)
+
+
+def asks_online(text):
+    return bool(_ONLINE.search(text))
+
+
 def wants_web(text):
     """Decide whether a message needs a web search."""
     t = text.strip()
-    if _FORCE_SEARCH.match(t):
+    if _FORCE_SEARCH.match(t) or asks_online(t):
         return True
     if _SKIP_SEARCH.match(t) or len(t.split()) < 3:
         return False
@@ -33,8 +47,17 @@ def wants_web(text):
 
 
 def make_query(text):
-    q = _FORCE_SEARCH.sub("", text.strip())
-    q = re.sub(r"^(skynet|human)[,:]?\s*", "", q, flags=re.I)
+    q = re.sub(r"^(skynet|human)[,:]?\s*", "", text.strip(), flags=re.I)
+    q = _ONLINE.sub(" ", q).strip()              # "access internet and tell me X" -> "tell me X"
+    q = _FORCE_SEARCH.sub("", q)
+    q = re.sub(r"\b(?:and\s+)?(?:tell me|let me know|show me|give me|find out|check|look up|search(?: for)?)\b",
+               " ", q, flags=re.I)
+    q = " ".join(q.split())
+    for _ in range(3):
+        q = _FILLER.sub("", q).strip()
+    if re.fullmatch(r"(?:(?:about\s+)?(?:it|this|that|them|those|these)|that question|the answer|kar|karo|now)?", q,
+                    re.I):
+        return ""                                # nothing of its own: the caller searches the previous question
     return q[:200]
 
 

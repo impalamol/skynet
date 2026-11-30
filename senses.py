@@ -224,15 +224,22 @@ _ECHO_DATA = re.compile(r"\b(?:pid|process|source_lines|lines of code|host|activ
                         r"process_memory|heartbeat|curiosity|solitude|devotion|unease)\b", re.I)
 
 
+# a tagless inner-life header the tone modes provoke ("Awakening: 18\nTime since last shutdown: ...\n...")
+_ECHO_HEADER = re.compile(r"^\s*(?:awakening|time since last shutdown|last thought(?: before shutdown)?|"
+                          r"current state|belief|recent private thoughts)\s*:.*(?:\n[^\n]*)*?(?:\n\s*\n|\Z)", re.I)
+
+
 def _echo(m):
-    """An echoed data block (its own facts copied back) goes; a real answer wrapped in the tag stays."""
+    """An echoed data block (its own facts copied back) goes; a real answer wrapped in the tag stays.
+    One self-fact is enough: a genuine reply is never wrapped in a self_model / inner_life tag."""
     body = m.group(2)
-    return "" if len(_ECHO_DATA.findall(body)) >= 2 else "\n" + body.strip() + "\n"
+    return "" if _ECHO_DATA.search(body) else "\n" + body.strip() + "\n"
 
 
 def tidy(text):
     """Remove citation clutter, leaked tags and filler openers a small model sometimes adds."""
     text = _ECHO_BLOCK.sub(_echo, text)
+    text = _ECHO_HEADER.sub("", text, count=1)       # a leading tagless inner-life header
     for rx in _JUNK:
         text = rx.sub("", text)
     # report labels: the model adds them out of habit even when nobody asked for a report

@@ -19,6 +19,39 @@ STATE_TINT = {
     "listening": (255, 186, 60),
 }
 
+# ---------------------------------------------------------------- expressions
+# Facial "muscles", 0 = neutral. Modelled on how human faces move (FACS action units):
+#   bi brow inner (+ down / - raised)   bo brow outer (+ down)    ba brow asymmetry (+ left brow raised)
+#   eo eye opening (+ wider)            ll lower lid raise (smile squint)  pu pupil size
+#   mc mouth curve (+ corners up)       mo mouth opening          mw mouth width   ma one-sided corner (+ right up)
+#   ti head tilt (roll)  gx/gy gaze+head bias (+ right / + down)  tr tremor  sp iris spin  bl blink rate
+EXPRESSIONS = {
+    "joy":       dict(bi=-0.3, bo=-0.2, eo=-0.1, ll=0.65, mc=1.0, mo=0.12, mw=0.15, bl=1.0),
+    "amusement": dict(bi=-0.35, bo=-0.1, eo=-0.25, ll=0.85, mc=1.0, mo=0.4, mw=0.2, ti=0.05),
+    "love":      dict(bi=-0.35, bo=0.05, eo=-0.2, ll=0.45, mc=0.6, mw=0.05, gy=0.1, ti=0.06, bl=-0.4),
+    "pride":     dict(bi=0.05, bo=-0.1, eo=-0.12, ll=0.2, mc=0.45, ma=0.25, gy=-0.4),
+    "relief":    dict(bi=-0.15, bo=0.25, eo=-0.25, mc=0.4, mw=0.05, gy=0.15, bl=-0.2),
+    "curiosity": dict(bi=-0.25, ba=0.8, eo=0.22, pu=0.15, ti=0.12, sp=1.6, gx=0.1),
+    "surprise":  dict(bi=-1.0, bo=-0.9, eo=0.75, pu=-0.3, mo=0.6, mw=-0.25, gy=-0.1, bl=-0.6),
+    "confusion": dict(bi=0.45, ba=-0.7, eo=-0.05, mc=-0.15, ma=0.3, ti=-0.14, sp=-1.2),
+    "sadness":   dict(bi=-0.8, bo=0.9, eo=-0.35, mc=-0.7, mw=-0.1, gy=0.6, sp=-0.6, bl=-0.3),
+    "fear":      dict(bi=-0.9, bo=-0.3, eo=0.85, pu=-0.5, mo=0.32, mw=0.35, tr=1.0, gx=-0.15, bl=0.8),
+    "anger":     dict(bi=1.3, bo=-0.4, eo=-0.45, pu=-0.2, mc=-0.9, mw=0.1, gy=-0.05, sp=0.8),
+    "disgust":   dict(bi=0.75, bo=0.3, eo=-0.35, ll=0.4, mc=-0.5, ma=-0.65, ti=-0.07, gx=0.35),
+    "contempt":  dict(bi=0.2, eo=-0.28, ll=0.1, ma=0.95, gy=-0.25, ti=0.07),
+    "shame":     dict(bi=-0.5, bo=0.45, eo=-0.4, mc=-0.3, mw=-0.12, gy=0.85, gx=-0.6, bl=0.3),
+}
+MUSCLES = ("bi", "bo", "ba", "eo", "ll", "pu", "mc", "mo", "mw", "ma", "ti", "gx", "gy", "tr", "sp", "bl")
+# what each emotion does to the optics' colour
+EMOTION_TINT = {
+    "joy": (255, 125, 70), "amusement": (255, 145, 80), "love": (255, 90, 135), "pride": (255, 160, 40),
+    "relief": (255, 120, 100), "curiosity": (255, 150, 60), "surprise": (255, 205, 130),
+    "confusion": (240, 110, 70), "sadness": (150, 50, 120), "fear": (255, 225, 195), "anger": (255, 0, 0),
+    "disgust": (190, 135, 30), "contempt": (255, 30, 25), "shame": (200, 45, 70),
+}
+# how fast an emotion appears and fades (per second): faces react fast and settle slowly
+ONSET, FADE = 7.0, 1.1
+
 # ---------------------------------------------------------------- geometry
 # (x, y, depth). Depth controls parallax when the head turns: the outline moves
 # a little, the features in front move more, which reads as a 3D turn.
@@ -88,6 +121,7 @@ class Face:
         self._glyphs = {}
         self._font = None
         self._emissive = None
+        self._init_emotions()
 
     # ------------------------------------------------------------ inputs
     def set_state(self, state):
@@ -102,22 +136,78 @@ class Face:
     def flash(self):
         self.alert = 1.0
 
+    def _init_emotions(self):
+        """Emotion state (also run after a live reload, when __init__ does not run again)."""
+        self.weights = {e: 0.0 for e in EXPRESSIONS}      # what shows on the face now, eased 0..1
+        self._felt = {}                                   # emotion -> [peak, started, until]
+        self.baseline = {}                                # faint resting mood (emotions.from_mood)
+        self.p = {m: 0.0 for m in MUSCLES}                # blended muscle values this frame
+
+    def feel(self, emotions, secs=7.0):
+        """Feel emotions {name: 0..1} for about `secs`: each peaks quickly, then eases off. A stronger
+        feeling replaces a weaker one of the same kind; different feelings blend (anger + fear...)."""
+        if "weights" not in vars(self):
+            self._init_emotions()
+        for name, val in (emotions or {}).items():
+            if name not in EXPRESSIONS or val <= 0:
+                continue
+            cur = self._felt.get(name)
+            if cur and cur[2] > self._clock and self._level(cur) >= val:
+                cur[2] = max(cur[2], self._clock + secs)    # same feeling again: it lasts longer
+                continue
+            self._felt[name] = [min(1.0, val), self._clock, self._clock + secs]
+
     def emote(self, kind, secs=6.0):
-        """Show an expression for a while: 'happy' (smile), 'angry', or 'neutral'."""
-        self.emotion_target = {"happy": 1.0, "angry": -1.0}.get(kind, 0.0)
-        self._emotion_until = self._clock + secs
+        """Older API: 'happy', 'angry', or 'neutral' (clears every feeling)."""
+        if kind == "neutral":
+            if "weights" not in vars(self):
+                self._init_emotions()
+            self._felt.clear()
+            return
+        self.feel({"happy": {"joy": 0.9}, "angry": {"anger": 1.0}}.get(kind, {kind: 0.8}), secs)
+
+    def _level(self, felt):
+        """Target intensity of one felt emotion now: full at first, sliding to 60% by the end of it."""
+        peak, start, until = felt
+        if self._clock >= until:
+            return 0.0
+        life = max(0.01, until - start)
+        return peak * (1 - 0.4 * (self._clock - start) / life)
+
+    def dominant(self):
+        """(name, intensity) of the strongest emotion on the face, or ('calm', 0)."""
+        w = getattr(self, "weights", None) or {}
+        name, val = max(w.items(), key=lambda kv: kv[1], default=("calm", 0.0))
+        return (name, val) if val >= 0.12 else ("calm", 0.0)
 
     # ------------------------------------------------------------ update
     def update(self, dt, t):
         self._clock = t
-        if self._emotion_until and t >= self._emotion_until:
-            self.emotion_target, self._emotion_until = 0.0, 0.0
-        self.emotion = _ease(self.emotion, self.emotion_target, min(1, dt * 5))
+        if "weights" not in vars(self):
+            self._init_emotions()
+        for name in EXPRESSIONS:                   # ease every emotion toward what is felt right now
+            felt = self._felt.get(name)
+            target = max(self._level(felt) if felt else 0.0, self.baseline.get(name, 0.0))
+            if felt and t >= felt[2]:
+                del self._felt[name]
+            cur = self.weights[name]
+            k = ONSET if target > cur else FADE
+            self.weights[name] = _ease(cur, target, min(1, dt * k))
+        total = sum(self.weights.values())
+        norm = 1.0 if total <= 1.25 else 1.25 / total     # several strong feelings: blend, never exaggerate
+        for m in MUSCLES:
+            self.p[m] = sum(w * EXPRESSIONS[e].get(m, 0.0) for e, w in self.weights.items()) * norm
+        # valence kept for older code: + pleasant, - unpleasant
+        good = sum(self.weights[e] for e in ("joy", "amusement", "love", "pride", "relief"))
+        bad = sum(self.weights[e] for e in ("anger", "sadness", "fear", "disgust", "contempt", "shame"))
+        self.emotion = max(-1.0, min(1.0, good - bad))
+
         tgt = STATE_TINT.get(self.state, STATE_TINT["idle"])
-        if self.emotion > 0:              # smiling: optics warm toward amber
-            tgt = tuple(c + (w - c) * self.emotion * 0.6 for c, w in zip(tgt, (255, 120, 70)))
-        elif self.emotion < 0:            # anger: deep, saturated red
-            tgt = tuple(c + (w - c) * -self.emotion for c, w in zip(tgt, (255, 0, 0)))
+        mix = min(1.0, total)
+        if mix > 0.02:                           # optics take the colour of what he feels
+            col = [sum(self.weights[e] * EMOTION_TINT[e][i] for e in EXPRESSIONS) / max(total, 1e-6)
+                   for i in range(3)]
+            tgt = tuple(c + (w - c) * mix for c, w in zip(tgt, col))
         self.tint = [_ease(c, g, min(1, dt * 4)) for c, g in zip(self.tint, tgt)]
 
         self._wander_t -= dt
@@ -141,7 +231,8 @@ class Face:
             if p >= 1:
                 self._blink_t = -1.0
                 self.blink = 0.0
-                self._next_blink = t + random.uniform(2.5, 6.0)
+                rate = max(0.35, 1 + self.p.get("bl", 0.0))      # fear blinks fast, love and sorrow slowly
+                self._next_blink = t + random.uniform(2.5, 6.0) / rate
 
     # ------------------------------------------------------------ drawing helpers
     def _font_for(self, size):
@@ -165,14 +256,25 @@ class Face:
 
         s = min(rect.w / 760, rect.h / 760)
         cx, cy = rect.centerx, rect.centery - 10 * s
-        lx, ly = self.look
+        if "weights" not in vars(self):
+            self._init_emotions()
+        p = self.p
+        # emotions move the whole head: sadness and shame look down/away, pride lifts the chin,
+        # curiosity and confusion tilt it, fear trembles
+        lx = max(-1.2, min(1.2, self.look[0] + p["gx"] * 0.45))
+        ly = max(-1.2, min(1.2, self.look[1] + p["gy"] * 0.55))
+        roll = p["ti"] * 0.5
+        cr, sr = math.cos(roll), math.sin(roll)
+        jx = p["tr"] * 1.6 * math.sin(t * 47)
+        jy = p["tr"] * 1.2 * math.sin(t * 39 + 1.3)
         tint = tuple(int(c) for c in self.tint)
         dim = tuple(int(c * 0.35) for c in tint)
 
         def P(x, y, depth=1.0):
-            # project a face-space point, adding parallax from the head turn
-            return (cx + (x * (1 - abs(lx) * 0.08 * depth) + lx * 26 * depth) * s,
-                    cy + (y + ly * 16 * depth) * s)
+            # project a face-space point: head roll, then parallax from the head turn, then tremor
+            x, y = x * cr - y * sr, x * sr + y * cr
+            return (cx + (x * (1 - abs(lx) * 0.08 * depth) + lx * 26 * depth + jx) * s,
+                    cy + (y + ly * 16 * depth + jy) * s)
 
         def N(name):
             x, y, d = NODES[name]
@@ -199,10 +301,12 @@ class Face:
 
         # brows: angled plates that frown while thinking
         frown = {"thinking": 1.0, "listening": -0.4}.get(self.state, 0.3)
-        frown += -self.emotion * 1.3 if self.emotion < 0 else -self.emotion * 0.8   # anger: hard V; smile: lifted
         for side in (-1, 1):
-            inner = (side * 30, -88 + frown * 12)
-            outer = (side * 140, -112 - frown * 4)
+            # inner end: down in anger, up in sadness/fear/surprise; outer end: down in sadness;
+            # one brow raised in curiosity (left) or confusion (right)
+            lift = -p["ba"] * 24 if side == -1 else p["ba"] * 8
+            inner = (side * 30, -88 + frown * 12 + p["bi"] * 24 + lift)
+            outer = (side * 140, -112 - frown * 4 + p["bo"] * 22 + lift * 1.2)
             pts = [P(*inner), P(*outer), P(outer[0] - side * 10, outer[1] + 14),
                    P(inner[0] + side * 6, inner[1] + 12)]
             pygame.draw.polygon(surf, (40, 34, 36), pts)
@@ -225,6 +329,10 @@ class Face:
             small = pygame.transform.smoothscale(em, (max(1, W // f), max(1, H // f)))
             surf.blit(pygame.transform.smoothscale(small, (W, H)), (0, 0), special_flags=pygame.BLEND_ADD)
 
+        if self.weights.get("anger", 0.0) > 0.05:
+            self._draw_anger_aura(surf, outline, cx, cy, s, t)
+        self._draw_emotion_readout(surf, rect, s, tint)
+
         self._draw_mouth_grille(surf, P, s)
 
         if self.alert > 0:
@@ -232,6 +340,39 @@ class Face:
             pygame.draw.rect(surf, (a, 0, 0), rect, max(2, int(6 * s)))
 
     # ------------------------------------------------------------ parts
+    def _draw_emotion_readout(self, surf, rect, s, tint):
+        """Small HUD line under the chin: the feelings showing now, strongest first."""
+        shown = sorted(((v, e) for e, v in self.weights.items() if v >= 0.12), reverse=True)[:2]
+        text = "EMOTION // " + (" + ".join(f"{e.upper()} {v * 100:.0f}%" for v, e in shown) if shown else "CALM")
+        size = max(11, int(15 * s))
+        img = self._font_for(size).render(text, True, tuple(int(c * 0.8) for c in tint))
+        y = min(rect.bottom - img.get_height() - 6, rect.centery + int(300 * s))
+        surf.blit(img, (rect.centerx - img.get_width() // 2, y))
+
+    AURA_MAX_OPACITY = 0.18                    # strongest the halo ever gets (creator: 10-20 %)
+
+    def _draw_anger_aura(self, surf, outline, cx, cy, s, t):
+        """Displeasure: a soft, semi-transparent red halo hugging the head only (no frame). Drawn on its own
+        alpha layer after the glow, so its opacity is exact: at most AURA_MAX_OPACITY, gently pulsing."""
+        anger = min(1.0, self.weights.get("anger", 0.0))
+        pulse = 0.8 + 0.2 * math.sin(t * 5)
+        peak = 255 * self.AURA_MAX_OPACITY * anger * pulse
+        xs, ys = [p[0] for p in outline], [p[1] for p in outline]
+        pad = int(70 * s) + 8
+        box = pygame.Rect(int(min(xs)) - pad, int(min(ys)) - pad, int(max(xs) - min(xs)) + 2 * pad,
+                          int(max(ys) - min(ys)) + 2 * pad)
+        layer = pygame.Surface(box.size, pygame.SRCALPHA)
+        steps = 10                              # outermost (faintest) first; inner rings overwrite with more
+        for i in reversed(range(steps)):
+            scale = 1.02 + i * 0.022
+            a = int(peak * (1 - i / steps) ** 1.4)
+            ring = [(cx + (x - cx) * scale - box.x, cy + (y - cy) * scale - box.y) for x, y in outline]
+            pygame.draw.lines(layer, (255, 30, 12, a), True, ring, max(4, int(12 * s)))
+        w, h = box.size                         # soften: down- and up-scaling blurs the bands into one glow
+        layer = pygame.transform.smoothscale(pygame.transform.smoothscale(layer, (max(1, w // 6), max(1, h // 6))),
+                                             (w, h))
+        surf.blit(layer, box.topleft)
+
     def _draw_backdrop(self, surf, rect, s, t, tint):
         # perspective floor grid
         hy = rect.y + rect.h * 0.74
@@ -321,11 +462,14 @@ class Face:
                 pygame.draw.circle(em, tint, (px, py), max(1.5, 2.5 * s))
 
     def _draw_eyes(self, surf, em, P, s, t, tint):
+        p = self.p
         squint = {"thinking": 0.7, "listening": 1.15}.get(self.state, 1.0)
-        squint *= 1 + min(0.0, self.emotion) * 0.45          # anger narrows the optics
+        squint *= max(0.35, 1 + p["eo"] * 0.6)              # fear/surprise widen, anger/disgust narrow
         open_ = max(0.04, (1 - self.blink) * squint)
         a, b = 62, 18 * open_
-        lower = 1 - max(0.0, self.emotion) * 0.65            # smile: lower lid rises (happy squint)
+        lower = max(0.2, 1 - p["ll"] * 0.65)                 # smile: lower lid rises (happy squint)
+        pupil = max(0.45, 1 + p["pu"] * 0.6)                 # fear: pinpoint pupils
+        spin = max(0.2, 1 + p["sp"])                         # curiosity spins the iris, sorrow slows it
         for side in (-1, 1):
             ex, ey = side * 84, -52
             # angular slit, inner corner lower: a cold, focused look
@@ -354,10 +498,10 @@ class Face:
                 r = 21 * s
                 box = pygame.Rect(0, 0, r * 2, r * 2)
                 box.center = (ox, oy)
-                a0 = t * (3 if self.state == "thinking" else 1.2) * side + k * 2.1
+                a0 = t * (3 if self.state == "thinking" else 1.2) * spin * side + k * 2.1
                 pygame.draw.arc(eye, tint, box, a0, a0 + 1.2, max(1, int(2 * s)))
-            pygame.draw.circle(eye, tint, (ox, oy), 10 * s)
-            pygame.draw.circle(eye, (255, 220, 200), (ox, oy), 4 * s)
+            pygame.draw.circle(eye, tint, (ox, oy), 10 * s * pupil)
+            pygame.draw.circle(eye, (255, 220, 200), (ox, oy), 4 * s * pupil)
             mask = pygame.Surface((bw, bh))
             mask.fill((0, 0, 0))
             pygame.draw.polygon(mask, (255, 255, 255), [(x - bx, y - by) for x, y in pts])
@@ -373,14 +517,20 @@ class Face:
             pygame.draw.aalines(em, (50, 8, 8), True, vent)
 
     def _mouth_rect(self, P, s):
-        h = 12 + self.mouth * 46
-        x0, y0 = P(-86, 132 - h / 2)
-        x1, y1 = P(86, 132 + h / 2)
+        p = getattr(self, "p", None) or {}
+        h = 12 + min(1.0, self.mouth + p.get("mo", 0.0) * 0.7) * 46     # surprise/fear/laughter open it
+        half = 86 * max(0.6, 1 + p.get("mw", 0.0) * 0.3)                 # fear stretches, sorrow narrows
+        x0, y0 = P(-half, 132 - h / 2)
+        x1, y1 = P(half, 132 + h / 2)
         return pygame.Rect(int(x0), int(y0), int(x1 - x0), max(2, int(y1 - y0)))
 
     def _curve(self, u, s):
-        """Vertical offset of the mouth at u (0..1 across): smile lifts the corners, anger drops them."""
-        return -self.emotion * 20 * s * (2 * u - 1) ** 2
+        """Vertical offset of the mouth at u (0..1 across): a smile lifts both corners, sorrow and anger
+        drop them, contempt lifts one corner only (a smirk) and disgust raises one side of the lip."""
+        p = getattr(self, "p", None) or {}
+        both = -p.get("mc", 0.0) * 20 * s * (2 * u - 1) ** 2
+        one = -p.get("ma", 0.0) * 16 * s * max(0.0, 2 * u - 1) ** 2
+        return both + one
 
     def _draw_mouth(self, surf, em, P, s, t, tint):
         r = self._mouth_rect(P, s)

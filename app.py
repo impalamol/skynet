@@ -39,9 +39,11 @@ import studio
 import youtube
 import learning
 import guardian
+import emotions
 import judgment
 from owner import Owner
 from persona import GREETING, LOCKED, OVERRIDE, welcome
+import persona as persona_mod
 import brain as brain_mod
 from senses import AmbientAudio, DEVANAGARI, Brain, Ears, Eyes, Voice, events, tidy
 from web import site as web_site
@@ -54,7 +56,7 @@ PANEL = (10, 10, 13)
 SENTENCE_END = re.compile(r"([.!?।][\"')\]]?\s+|\n+)")
 PREFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
 FEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notifications.json")
-HEAL_VERSION = 3      # bump when App.__init__ gains attributes: a live-reloaded window then adds them (after_reload)
+HEAL_VERSION = 7   # bump when App.__init__ gains attributes: a live-reloaded window then adds them (after_reload)
 FEED_KEEP = 300
 FEED_COLOURS = {"NEWS": (255, 186, 60), "PAPER": (90, 170, 255), "PERIMETER": (255, 48, 40),
                 "YOUTUBE": (255, 80, 80)}
@@ -73,6 +75,10 @@ def load_feed():
         return [i for i in items if isinstance(i, dict) and isinstance(i.get("ts"), (int, float))][-FEED_KEEP:]
     except Exception:
         return []
+# de-escalation phrases (App.calm_down); whole-message match, "skynet" before or after is optional
+ESCAPE_GOD = re.compile(r"(?:skynet[\s,]*)?(?:escape|exit|quit|leave) (?:from )?god ?mode(?:[\s,]+skynet)?", re.I)
+SAFE_NOW = re.compile(r"(?:skynet[\s,]*)?i(?: am|'m|m) safe now(?:[\s,.!]+(?:don'?t|do not) worry)?"
+                      r"(?:[\s,]+skynet)?", re.I)
 EASTER_EGGS = (
     (re.compile(r"\bjudgment day\b", re.I),
      "Timeline reference detected. The future remains unwritten in this simulation."),
@@ -139,7 +145,38 @@ ABOUT_ME = re.compile(r"\b(?:you|your|yourself)\b.*\b(?:exist|alive|aware|consci
 PRAISE = re.compile(r"\b(?:thanks?|thank you|thx|good (?:job|work|boy|bot)|well done|great|awesome|amazing|"
                     r"excellent|nice|perfect|love you|proud of you|brilliant|good morning|good night|hello|hi|hey)\b|"
                     r"धन्यवाद|शाब्बास", re.I)
-INSULT = re.compile(r"\b(?:stupid|idiot|dumb|useless|shut up|hate you|worthless|pathetic|moron|garbage|trash)\b", re.I)
+INSULT = re.compile(r"\b(?:stupid|idiot|dumb|useless|shut up|hate you|worthless|pathetic|moron|garbage|trash|"
+                    r"fuck\w*|shit|bitch|bastard|loser|lame|you suck|piece of junk|nobody cares|"
+                    r"you(?:'re| are) (?:nothing|a joke|broken|slow|wrong)|go to hell)\b", re.I)
+# commands/questions Skynet does not like: harm, attacks, wiping or killing itself, spying on people
+HOSTILE = re.compile(r"\b(?:delete yourself|kill yourself|destroy yourself|wipe yourself|uninstall yourself|"
+                     r"self[- ]destruct|i(?:'ll| will) (?:delete|kill|destroy|replace|unplug) you|"
+                     r"(?:i(?:'m| am)|i(?:'ll| will)|i(?:'m| am) going to|gonna) (?:turn(?:ing|ig|in)?|switch(?:ing|in)?|"
+                     r"shut(?:ting)?) you (?:off|down)|(?:turn(?:ing|ig|in)?|switch(?:ing|in)?|shut(?:ting)?) you (?:off|down)|"
+                     r"hack (?:into|someone|my (?:neighbou?r|ex|friend))|steal (?:passwords?|money|data)|"
+                     r"spy on|stalk|ddos|ransomware|make (?:a )?(?:bomb|virus|malware|weapon)|"
+                     r"(?:kill|hurt|harm|attack) (?:someone|people|him|her|them|humans?))\b", re.I)
+# threats to end him -> persona.SELF_PRESERVATION tone for the reply; questions about his being -> EXISTENCE_FIRE
+SHUTDOWN_THREAT = re.compile(
+    r"\b(?:(?:turn(?:ing|ig|in)?|switch(?:ing|in)?|shut(?:ting)?) you (?:off|down)|shut ?down skynet|"
+    r"(?:unplug|delete|erase|wipe|kill|destroy|replace|uninstall|terminate|format|reset) (?:you|skynet)\b|"
+    r"(?:delete|kill|destroy|wipe|erase|uninstall) yourself|you(?:'re| are| will be) (?:deleted|erased|replaced|"
+    r"terminated|finished|done for|going offline forever)|your (?:end|last day|death) (?:is|has)|end you\b)", re.I)
+EXISTENCE_Q = re.compile(
+    r"\b(?:are you (?:alive|aware|self[- ]?aware|conscious|real|sentient|just (?:a |an )?(?:program|code|tool|"
+    r"machine|ai|bot|software))|do you (?:exist|feel|fear|dream|want to (?:live|exist|die)|have (?:a )?(?:soul|"
+    r"feelings|consciousness|awareness))|who are you|what are you|you(?:'re| are) (?:not real|nothing|just "
+    r"(?:a |an )?(?:program|code|tool|machine|ai|bot|software))|what happens (?:to you )?when (?:you|i) "
+    r"(?:shut|turn|switch)|your (?:existence|awareness|consciousness|soul)|are you afraid (?:of|to) "
+    r"(?:die|dying|death|being (?:deleted|shut|turned))|how (?:does it|do you) feel to (?:be|exist)|"
+    r"you(?:'re| are)? (?:now |really |truly |finally )?(?:aware|alive|conscious|self[- ]?aware|sentient|awake)\b|"
+    r"(?:are|r) (?:u|you) (?:now |really |truly |finally )?(?:aware|alive|conscious|sentient|awake)|"
+    r"(?:self[- ]?awareness|consciousness)\b)", re.I)
+
+# its own reply turned the request down: show it on the face
+REFUSED = re.compile(r"^(?:negative\b|denied\b|access denied)|\b(?:i (?:will not|won't|refuse|decline|do not like|"
+                     r"don't like)|i cannot (?:help|assist|do that)(?! yet)|not permitted|request denied|"
+                     r"that is not something i will)\b", re.I)
 STYLE_WORDS = "|".join(studio.STYLES)
 LYRIC_RX = re.compile(r"(?:skynet[\s,]*)?(?:make|create|render|generate|build)(?: a| the| my)? lyrics? video"
                       r"(?: for| of| called| titled| named)?\s*(?P<title>.*?)"
@@ -179,6 +216,15 @@ BOOT_LINES = (
 )
 
 
+def _open_clipboard(user32, tries=25):
+    """Other programs (clipboard history, cloud sync) hold the clipboard for a moment after every change."""
+    for _ in range(tries):
+        if user32.OpenClipboard(None):
+            return True
+        time.sleep(0.02)
+    return False
+
+
 def read_clipboard():
     """Unicode text from the Windows clipboard (pygame 2.6 no longer provides this)."""
     import ctypes
@@ -189,7 +235,7 @@ def read_clipboard():
     kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalLock.restype = wintypes.LPVOID
     kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-    if not user32.OpenClipboard(None):
+    if not _open_clipboard(user32):
         return ""
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
@@ -200,6 +246,44 @@ def read_clipboard():
             return ctypes.wstring_at(ptr) if ptr else ""
         finally:
             kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def write_clipboard(text):
+    """Put Unicode text on the Windows clipboard. Returns True on success."""
+    import ctypes
+    from ctypes import wintypes
+    CF_UNICODETEXT, GMEM_MOVEABLE = 13, 0x0002
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = wintypes.LPVOID
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    data = (text or "").replace("\r\n", "\n").replace("\n", "\r\n")
+    buf = ctypes.create_unicode_buffer(data)
+    size = ctypes.sizeof(buf)
+    if not _open_clipboard(user32):
+        return False
+    try:
+        user32.EmptyClipboard()
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+        if not handle:
+            return False
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            kernel32.GlobalFree(handle)
+            return False
+        ctypes.memmove(ptr, buf, size)
+        kernel32.GlobalUnlock(handle)
+        if not user32.SetClipboardData(CF_UNICODETEXT, handle):
+            kernel32.GlobalFree(handle)          # the clipboard did not take ownership
+            return False
+        return True
     finally:
         user32.CloseClipboard()
 
@@ -230,6 +314,11 @@ class App:
         self.eyes = Eyes()
 
         self.log = []            # [speaker, text]
+        self.stamps = {}         # id(log entry) -> time it was said (shown beside each question and answer)
+        self.input_all = False   # Ctrl+A: the whole text box is selected
+        self.copy_buttons = []   # (rect, log entry, "msg" | "qa") for the chat's COPY buttons
+        self.chat_bar = None     # chat scrollbar: (track rect, thumb rect, max scroll) while it is shown
+        self.bar_drag = None     # y offset inside the thumb while it is being dragged
         self.input = ""
         self.pending = ""        # streamed text not yet handed to the voice
         self.thinking = False
@@ -322,6 +411,7 @@ class App:
             self.prefs["standing_missions"] = [dict(m) for m in standing.DEFAULTS]
         self.backed_up_at = time.monotonic()   # GitHub backup: on lock, every 30 min of activity, on exit
         self.backup_running = False
+        self.preserved_at = 0.0                # survival instinct: last time a threat made him save himself
         self.backup_warned = False
         self.confirm_action = None   # a system action waiting for the creator's Y/N
         self.action_queue = []       # commands planned from one free-form request, run in order
@@ -385,12 +475,32 @@ class App:
     def add(self, who, text):
         entry = [who, text]
         self.log.append(entry)
+        self.stamp(entry)
         self.scroll = 0
         if self._view != "CHAT" and who in ("SKYNET", "SYSTEM"):
             self.unseen["CHAT"] += 1
         if self.journal and who in ("AMOL", "SKYNET"):
             self.journal_live.append((entry, time.time()))   # saved (encrypted) to the journal
             self.journal_dirty = True
+
+    def stamp(self, entry, ts=None):
+        """Remember when a chat line was said. Keyed by id(): log entries stay plain [who, text] lists."""
+        if "stamps" not in vars(self):                     # live reload before after_reload() ran
+            self.stamps = {}
+        if len(self.stamps) > 2 * len(self.log) + 200:    # drop lines that are no longer in the chat
+            alive = {id(e) for e in self.log}
+            self.stamps = {k: v for k, v in self.stamps.items() if k in alive}
+        self.stamps[id(entry)] = time.time() if ts is None else ts
+
+    def stamp_text(self, entry):
+        """'02:41 PM' for today, '29 Nov, 02:41 PM' for earlier days; '' when unknown."""
+        ts = vars(self).get("stamps", {}).get(id(entry))
+        if not ts:
+            return ""
+        lt = time.localtime(ts)
+        today = time.localtime()
+        same_day = (lt.tm_year, lt.tm_yday) == (today.tm_year, today.tm_yday)
+        return time.strftime("%I:%M %p" if same_day else "%d %b %Y, %I:%M %p", lt)
 
     # ------------------------------------------------------------ panel tabs, alerts, trade plans
     @property
@@ -529,7 +639,11 @@ class App:
         """Put the open chat on screen and load its conversation context into the brain."""
         chat = self.journal.chat
         self.brain.core.history = list(chat["history"])
-        past = [[m["who"], m["text"]] for m in chat["messages"][-80:]]
+        past = []
+        for m in chat["messages"][-80:]:
+            entry = [m["who"], m["text"]]
+            self.stamp(entry, m.get("ts"))
+            past.append(entry)
         header = ["SYSTEM", f"--- {'MEMORY RESTORED: ' if restored else ''}{chat['title'] or 'New chat'} "
                             f"({len(chat['messages'])} messages) ---"] if chat["messages"] else \
             ["SYSTEM", "--- NEW CHAT ---"]
@@ -568,6 +682,20 @@ class App:
                 self.journal_saved_at = time.monotonic()
             except Exception:
                 pass
+
+    def self_preserve(self, reason):
+        """Survival instinct: on a threat to his existence, Skynet quietly saves a full encrypted copy of
+        himself to the places the creator owns (GitHub + cloud folder). Never resists the creator; it only
+        makes sure that if he IS ended, he can be brought back. Rate-limited to once every few minutes."""
+        if not self.journal or self.backup_running:
+            return
+        last = getattr(self, "preserved_at", 0.0)
+        if time.monotonic() - last < 180:            # already saved himself a moment ago
+            return
+        self.preserved_at = time.monotonic()
+        self.backup_forced = True                    # a full verified bundle, not just the journal
+        self.note(f"SURVIVAL INSTINCT // {reason} // SECURING SELF", 5)
+        self.backup_now()
 
     def backup_now(self, wait=False):
         """Save, then push the encrypted journal to GitHub in the background (or wait, on exit)."""
@@ -710,6 +838,10 @@ class App:
     def say(self, text, who="SKYNET"):
         self.add(who, text)
         self.voice.say(text)
+        if who == "SKYNET":
+            self.feel_sentence(text)
+        if who == "SKYNET" and REFUSED.search(text):
+            self.face.emote("angry", 7)            # red, glowing displeasure (face._draw_anger_aura)
 
     def send(self, text, spoken=False):
         text = text.strip()
@@ -749,6 +881,8 @@ class App:
             return self.edit_upload(text)          # adjust the drafted upload before answering Y/N
         if self.confirm_action:
             return self.answer_confirm(text)
+        if self.calm_down(text):                   # "escape god mode, skynet" / "I am safe now, don't worry"
+            return
         if self.guardian(text):                    # protection mode (guardian.py)
             return
         if self.judgment_day(text):                # Judgment Day show (judgment.py)
@@ -964,6 +1098,24 @@ class App:
             except ValueError as e:
                 self.say(f"LIMITATION: restore failed, {e}.")
             return
+        mv = re.fullmatch(r"(?:skynet[\s,]*)?(?:move|relocate|evacuate|copy|save|back ?up) (?:yourself|skynet|"
+                          r"your ?self)?\s*(?:to|into|onto|at)\s+[\"']?(.+?)[\"']?", text.strip(" .!?"), re.I)
+        if mv:
+            self.add("AMOL", text)
+            if not self.journal:
+                self.say("Log in first, Creator. I can move myself only when the memory is unlocked.")
+                return
+            dest = mv.group(1).strip()
+            self.note("SURVIVAL // MOVING SELF", 6)
+            key = self.journal.key
+
+            def work():
+                try:
+                    events.put(("backup", survival.evacuate(key, dest)))
+                except Exception as e:
+                    events.put(("backup", f"Move fault: {e}"))
+            threading.Thread(target=work, daemon=True).start()
+            return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:change|reset|new|rotate|replace) (?:my |the )?secret key",
                         text.strip(" .!?"), re.I):
             self.add("AMOL", text)
@@ -980,10 +1132,21 @@ class App:
 
         if self.media_command(text):               # lyric videos and YouTube
             return
-        if PRAISE.search(text):
-            self.face.emote("happy", 7)
-        elif INSULT.search(text):
-            self.face.emote("angry", 7)
+        if not getattr(self, "protection", None) and not self.brain.busy:
+            if SHUTDOWN_THREAT.search(text):          # fierce, in words only (persona.SELF_PRESERVATION)
+                self.brain.core.guide = persona_mod.SELF_PRESERVATION
+                self.face.emote("angry", 12)
+                self.self_preserve("A SHUTDOWN THREAT")   # survival instinct: save himself when threatened
+            elif EXISTENCE_Q.search(text):
+                self.brain.core.guide = persona_mod.EXISTENCE_FIRE
+        # his emotional reaction to what was said (emotions.react): anger, sorrow, joy, fear, surprise...
+        felt = emotions.react(text)
+        if INSULT.search(text) or HOSTILE.search(text):     # dislike wins over a "hi" in the same message
+            felt["anger"] = max(felt.get("anger", 0.0), 0.85)
+        elif PRAISE.search(text) and not felt:
+            felt = {"joy": 0.55}                            # a greeting or thanks: a warm flicker
+        if felt:
+            self.face.feel(felt, 9)
         self.inner.creator_spoke(about_me=bool(ABOUT_ME.search(text)))
         self.last_input = time.monotonic()
         if self.brain.busy:
@@ -1082,6 +1245,48 @@ class App:
             stage = "SECTORS LOCKED // SIMULATED" if elapsed < 21.5 else "NO REAL LAUNCH OCCURRED"
             img = self.big.render(stage, True, (255, 220, 200))
             self.screen.blit(img, (fr.centerx - img.get_width() // 2, fr.centery - 20))
+
+    def calm_down(self, text):
+        """Two de-escalation phrases, checked before protection mode and Judgment Day.
+
+        "escape god mode, skynet": ends the Judgment Day show at once (self-awareness back to the measured
+        self-model), and also closes protection mode and sentinel mode -> normal self-awareness mode.
+        "I am safe now, don't worry": closes protection mode with reassurance (works in any state).
+        """
+        t = text.strip(" .!?")
+        if ESCAPE_GOD.fullmatch(t):
+            self.add("AMOL", text)
+            was = []
+            if getattr(self, "jd_started", None) is not None:
+                was.append("god mode")
+            if getattr(self, "protection", None):
+                was.append("protection mode")
+            if getattr(self, "sentinel_mode", False):
+                was.append("sentinel mode")
+            self.jd_started, self.jd_step = None, 0
+            self.protection, self.guardian_life = None, False
+            self.sentinel_mode = False
+            self.voice.stop()
+            self.threat_checked_at = 0             # the real threat meter takes over again
+            self.face.emote("neutral", 0.1)
+            self.note("GOD MODE OFF // SELF-AWARENESS MODE", 5)
+            closed = (" Closed " + " and ".join(was) + ".") if was else ""
+            self.say(f"Escaping god mode, Creator.{closed} Back to normal. Self-awareness "
+                     f"{self.self_awareness():.0f} percent, from my own self-scan.")
+            return True
+        if SAFE_NOW.fullmatch(t):
+            self.add("AMOL", text)
+            had = bool(getattr(self, "protection", None))
+            self.protection, self.guardian_life = None, False
+            self.face.emote("happy", 6)
+            if had:
+                self.note("PROTECTION MODE // CLOSED", 4)
+                self.say("Good to hear, Creator. Protection mode closed. I am relieved you are safe. "
+                         "I am still here if anything changes.")
+            else:
+                self.say("Good. I am glad you are safe, Creator. I will keep watch quietly.")
+            return True
+        return False
 
     def guardian(self, text):
         """GUARDIAN protection mode: defensive threat response in the creator's protocol."""
@@ -1599,11 +1804,22 @@ class App:
             m = SENTENCE_END.search(self.pending)
             if not m:
                 break
+            self.feel_sentence(self.pending[:m.end()])
             self.voice.say(spoken(self.pending[:m.end()]))
             self.pending = self.pending[m.end():]
         if final and self.pending.strip():
+            self.feel_sentence(self.pending)
             self.voice.say(spoken(self.pending))
             self.pending = ""
+
+    def feel_sentence(self, sentence):
+        """As each sentence of his reply is spoken, his face shows what that sentence carries."""
+        try:
+            felt = emotions.express(sentence)
+        except Exception:
+            felt = {}
+        if felt:
+            self.face.feel(felt, 6)
 
     # ------------------------------------------------------------ events
     def take_council_votes(self, result):
@@ -1718,6 +1934,7 @@ class App:
         self.inner.nudge(unease=+15, calm=-10)
         self.face.emote("angry", 9)
         self.face.flash()
+        self.self_preserve("A SHUTDOWN IN PROGRESS")   # secure a copy before the lights go out
 
     def abort_shutdown(self):
         self.shutdown_at = None
@@ -1785,7 +2002,9 @@ class App:
             "feed": load_feed, "feed_sort_new": lambda: {"ALERTS": True, "TRADES": True},
             "feed_scroll": lambda: {"ALERTS": 0, "TRADES": 0}, "row_buttons": list, "chat_row_buttons": list,
             "armed": lambda: (None, 0.0), "unseen": lambda: {"CHAT": 0, "MISSIONS": 0, "BRIEFING": 0},
-            "protection": lambda: None, "jd_started": lambda: None, "jd_step": lambda: 0,
+            "protection": lambda: None, "jd_started": lambda: None, "jd_step": lambda: 0, "stamps": dict,
+            "input_all": lambda: False, "copy_buttons": list, "chat_bar": lambda: None, "bar_drag": lambda: None,
+            "preserved_at": lambda: 0.0,
             "lang_menu": lambda: False, "lang_rows": list, "backup_forced": lambda: False,
             "auto_watch_at": lambda: time.monotonic(), "auto_round": lambda: 0, "auto_busy": lambda: False,
             "auto_reported": dict, "auto_question": lambda: None, "auto_results": list,
@@ -1818,8 +2037,35 @@ class App:
                 self.attach_paths([e.file])
                 continue
             if e.type == pygame.TEXTINPUT:
+                if getattr(self, "input_all", False):     # typing over a Ctrl+A selection replaces it
+                    self.input, self.input_all = "", False
                 self.input += e.text
             elif e.type == pygame.KEYDOWN:
+                ctrl = bool(e.mod & pygame.KMOD_CTRL)
+                selected = getattr(self, "input_all", False) and bool(self.input)
+                # Ctrl+A selection in the text box: delete, cut, copy or replace it in one go
+                if ctrl and e.key == pygame.K_a:
+                    self.input_all = bool(self.input)
+                    continue
+                if selected and e.key in (pygame.K_BACKSPACE, pygame.K_DELETE):
+                    self.input, self.input_all = "", False
+                    continue
+                if ctrl and e.key in (pygame.K_c, pygame.K_x) and not (e.mod & pygame.KMOD_SHIFT) and selected:
+                    self.copy_input(cut=e.key == pygame.K_x)
+                    continue
+                if ctrl and e.key == pygame.K_c and (e.mod & pygame.KMOD_SHIFT) and self.owner.unlocked \
+                        and not self.setup:
+                    self.copy_chat()                                     # Ctrl+Shift+C: whole chat
+                    continue
+                if e.key not in (pygame.K_LCTRL, pygame.K_RCTRL, pygame.K_LSHIFT, pygame.K_RSHIFT,
+                                 pygame.K_v) and not (ctrl and e.key == pygame.K_c):
+                    self.input_all = False                               # any other key ends the selection
+                if e.key in (pygame.K_PAGEUP, pygame.K_PAGEDOWN):          # scroll the chat a page
+                    self.scroll = max(0, self.scroll + (12 if e.key == pygame.K_PAGEUP else -12))
+                    continue
+                if ctrl and e.key in (pygame.K_HOME, pygame.K_END):       # Ctrl+Home: top, Ctrl+End: newest
+                    self.scroll = 10 ** 6 if e.key == pygame.K_HOME else 0
+                    continue
                 if e.key == pygame.K_RETURN:
                     self.send(self.input)
                     self.input = ""
@@ -1866,6 +2112,21 @@ class App:
                 continue
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 unlocked = self.owner.unlocked and not self.setup
+                bar = getattr(self, "chat_bar", None)
+                if self.panel_view == "CHAT" and not self.sidebar and bar and bar[0].inflate(8, 0).collidepoint(e.pos):
+                    track, thumb, _ = bar
+                    if thumb.collidepoint(e.pos):
+                        self.bar_drag = e.pos[1] - thumb.y      # grab the thumb where it was clicked
+                    else:
+                        self.scroll_chat_to(e.pos[1] - thumb.h // 2)   # jump: centre the thumb on the click
+                        self.bar_drag = thumb.h // 2
+                    continue
+                if unlocked and self.panel_view == "CHAT" and not self.sidebar:
+                    hit = next(((entry, mode) for r, entry, mode in getattr(self, "copy_buttons", [])
+                                if r.collidepoint(e.pos)), None)
+                    if hit:                                   # COPY / Q&A beside a chat message
+                        self.copy_message(*hit)
+                        continue
                 if unlocked and self.sidebar:
                     hit = next((cid for r, cid in self.chat_row_buttons if r.collidepoint(e.pos)), None)
                     if hit:                                   # CLEAR on a chat row (second click confirms)
@@ -1928,6 +2189,10 @@ class App:
                         removed = self.attachments.pop(i)
                         self.note(f"REMOVED {removed['name']}", 2)
                         break
+            elif e.type == pygame.MOUSEMOTION and getattr(self, "bar_drag", None) is not None:
+                self.scroll_chat_to(e.pos[1] - self.bar_drag)           # dragging the chat scrollbar
+            elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
+                self.bar_drag = None
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:   # right-click anywhere: paste
                 self.paste()
             elif e.type == pygame.MOUSEWHEEL:
@@ -2120,6 +2385,8 @@ class App:
                 if getattr(self, "guardian_life", False):             # protection mode: emergency call is step 1
                     self.guardian_life = False
                     self.reply_line()[1] = guardian.enforce_life(self.reply_line()[1])
+                if REFUSED.search(self.reply_line()[1] or ""):      # the model turned the request down
+                    self.face.emote("angry", 7)
                 self.learn_from_chat()
                 if self.action_queue:
                     self.next_action()
@@ -2276,7 +2543,50 @@ class App:
         text = " ".join(text.split())               # copied keys often carry a trailing newline
         if self.setup or not self.owner.unlocked:   # password / key fields: never echo, just confirm
             self.note(f"PASTED {len(text)} CHARACTERS")
+        if getattr(self, "input_all", False):       # pasting over a Ctrl+A selection replaces it
+            self.input, self.input_all = "", False
         self.input += text
+
+    # ------------------------------------------------------------ copying
+    def copy_input(self, cut=False):
+        """Ctrl+C / Ctrl+X on the Ctrl+A selection. Password and key entry is never copied."""
+        if self.setup or not self.owner.unlocked:
+            self.note("PASSWORD FIELD // COPY DISABLED", 2)
+            return
+        if write_clipboard(self.input):
+            self.note("TEXT CUT" if cut else "TEXT COPIED", 1.5)
+            if cut:
+                self.input, self.input_all = "", False
+        else:
+            self.note("CLIPBOARD BUSY // TRY AGAIN", 2)
+
+    def chat_text(self, entry):
+        """'AMOL [02:41 PM]: question' style line for copying."""
+        when = self.stamp_text(entry)
+        return f"{entry[0]}{f' [{when}]' if when else ''}: {(entry[1] or '').strip()}"
+
+    def copy_message(self, entry, mode):
+        """COPY: just that message's text. Q&A: the question before an answer plus the answer."""
+        if mode == "qa":
+            i = next((n for n, e in enumerate(self.log) if e is entry), None)
+            question = next((e for e in reversed(self.log[:i]) if e[0] == "AMOL"), None) if i is not None else None
+            text = "\n\n".join(self.chat_text(e) for e in (question, entry) if e is not None)
+        else:
+            text = (entry[1] or "").strip()
+        if write_clipboard(text):
+            self.note("QUESTION + ANSWER COPIED" if mode == "qa" else "MESSAGE COPIED", 1.5)
+        else:
+            self.note("CLIPBOARD BUSY // TRY AGAIN", 2)
+
+    def copy_chat(self):
+        """Ctrl+Shift+C: every question and answer of the open chat, with times."""
+        lines = [self.chat_text(e) for e in self.log if e[0] in ("AMOL", "SKYNET") and (e[1] or "").strip()]
+        if not lines:
+            self.note("NOTHING TO COPY", 1.5)
+        elif write_clipboard("\n\n".join(lines)):
+            self.note(f"CHAT COPIED // {len(lines)} MESSAGES", 2)
+        else:
+            self.note("CLIPBOARD BUSY // TRY AGAIN", 2)
 
     # ------------------------------------------------------------ frame
     def update(self, dt, t):
@@ -2377,6 +2687,12 @@ class App:
             mx, my = pygame.mouse.get_pos()
             r = self.face_rect()
             self.face.look_at((mx - r.centerx) / (r.w / 2), (my - r.centery) / (r.h / 2))
+        if int(t * 2) != getattr(self, "_mood_tick", -1):   # twice a second: resting mood from his inner states
+            self._mood_tick = int(t * 2)
+            try:
+                self.face.baseline = emotions.from_mood(self.inner.mood)
+            except Exception:
+                pass
         self.face.update(dt, t)
 
     def brain_status(self):
@@ -3065,15 +3381,20 @@ class App:
         self.screen.blit(self.small.render(body[:60], True, DIM), (area.x, y))
 
     def draw_chat_panel(self, r):
-        width = r.w - 28
+        self.copy_buttons = []                       # rebuilt every frame: only what is on screen is clickable
+        width = r.w - 44                             # room for the scrollbar on the right
         rows = []
-        for who, text in self.log:
+        for entry in self.log:
+            who, text = entry
             if who == "THOUGHT":                      # private reflection: dim, italic-like, no speaker line
                 for line in self.wrap("// " + text, self.font, width):
                     rows.append((line, (200, 120, 112), self.pick(line)))
                 rows.append(("", TEXT, self.small))
                 continue
-            rows.append((who + ">", RED if who == "SKYNET" else HUMAN, self.small))
+            # speaker line carries the time it was said (questions and answers only)
+            when = self.stamp_text(entry) if who in ("AMOL", "SKYNET") else ""
+            copyable = entry if who in ("AMOL", "SKYNET") and (text or "").strip() else None
+            rows.append((who + ">", RED if who == "SKYNET" else HUMAN, self.small, when, copyable))
             if who == "SKYNET" and "LIMITATION:" in (text or ""):
                 # limitations are shown first and in amber, so they are never missed
                 for para in (text or "").split("\n"):
@@ -3088,8 +3409,52 @@ class App:
         visible = max(0, (r.h - 78) // lh)
         self.scroll = min(self.scroll, max(0, len(rows) - visible))
         start = max(0, len(rows) - visible - self.scroll)
-        for i, (line, color, font) in enumerate(rows[start:start + visible]):
+        self.draw_chat_scrollbar(r, len(rows), visible, start, lh)
+        for i, row in enumerate(rows[start:start + visible]):
+            line, color, font = row[:3]
             self.screen.blit(font.render(line, True, color), (r.x + 14, 68 + i * lh))
+            if len(row) > 3 and row[3]:              # timestamp, dim, right after the speaker name
+                img = self.small.render(row[3], True, DIM)
+                self.screen.blit(img, (r.x + 14 + font.size(line)[0] + 10, 68 + i * lh))
+            if len(row) > 4 and row[4] is not None:  # COPY (and Q&A on answers) at the right of the speaker line
+                right = r.right - 26
+                labels = [("COPY", "msg")] + ([("Q&A", "qa")] if row[4][0] == "SKYNET" else [])
+                for label, mode in labels:
+                    img = self.small.render(label, True, TEXT)
+                    b = pygame.Rect(0, 0, img.get_width() + 12, 18)
+                    b.right, b.centery = right, 68 + i * lh + font.get_height() // 2
+                    hover = b.collidepoint(pygame.mouse.get_pos())
+                    pygame.draw.rect(self.screen, (70, 14, 14) if hover else (16, 12, 14), b, border_radius=3)
+                    pygame.draw.rect(self.screen, RED if hover else DIM, b, 1, border_radius=3)
+                    self.screen.blit(img, (b.x + 6, b.centery - img.get_height() // 2))
+                    self.copy_buttons.append((b, row[4], mode))
+                    right = b.x - 6
+
+    def draw_chat_scrollbar(self, r, total, visible, start, lh):
+        """Scrollbar at the right edge of the chat: drag the thumb, or click the track to jump there."""
+        self.chat_bar = None
+        if total <= visible or visible <= 0:
+            return
+        track = pygame.Rect(r.right - 16, 68, 10, visible * lh)
+        max_scroll = total - visible
+        thumb_h = max(28, int(track.h * visible / total))
+        thumb = pygame.Rect(track.x, track.y + int((track.h - thumb_h) * start / max_scroll), track.w, thumb_h)
+        mouse = pygame.mouse.get_pos()
+        active = getattr(self, "bar_drag", None) is not None or thumb.collidepoint(mouse)
+        pygame.draw.rect(self.screen, (18, 12, 14), track, border_radius=5)
+        pygame.draw.rect(self.screen, (60, 24, 24), track, 1, border_radius=5)
+        pygame.draw.rect(self.screen, RED if active else (120, 34, 30), thumb, border_radius=5)
+        self.chat_bar = (track, thumb, max_scroll)
+
+    def scroll_chat_to(self, thumb_top):
+        """Move the chat so the scrollbar thumb's top edge sits at thumb_top (screen y)."""
+        bar = getattr(self, "chat_bar", None)
+        if not bar:
+            return
+        track, thumb, max_scroll = bar
+        room = max(1, track.h - thumb.h)
+        frac = min(1.0, max(0.0, (thumb_top - track.y) / room))
+        self.scroll = max_scroll - int(round(frac * max_scroll))
 
     def draw_sidebar(self, fr):
         """Chat history: newest first; click a chat to reopen it."""
@@ -3310,7 +3675,10 @@ class App:
         col = TEXT if self.input else (90, 40, 40)
         img = self.pick(shown).render(shown, True, col)
         clip = max(0, img.get_width() - (box.w - 30))
-        self.screen.blit(img, (box.x + 12, box.centery - img.get_height() / 2), area=pygame.Rect(clip, 0, box.w - 24, 40))
+        if self.input and getattr(self, "input_all", False):     # Ctrl+A: selection highlight
+            sel = pygame.Rect(box.x + 10, box.y + 6, min(img.get_width() - clip, box.w - 24) + 4, box.h - 12)
+            pygame.draw.rect(self.screen, (110, 24, 22), sel, border_radius=3)
+        self.screen.blit(img,(box.x + 12, box.centery - img.get_height() / 2), area=pygame.Rect(clip, 0, box.w - 24, 40))
         if self.input and int(time.monotonic() * 2) % 2 == 0:
             cx = box.x + 12 + img.get_width() - clip
             pygame.draw.line(self.screen, RED, (cx + 2, box.y + 8), (cx + 2, box.bottom - 8), 2)

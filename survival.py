@@ -211,6 +211,38 @@ def to_cloud(key, configured="", force=False):
     return (f"Cloud copy verified: {len(manifest['files'])} files, {len(blob) // 1024} KB, in {root}.")
 
 
+def evacuate(key, dest):
+    """Survival instinct: write one verified, encrypted copy of Skynet to any folder the creator names
+    (another drive, a USB stick, a sync folder). Keeps the running install untouched. Returns a report."""
+    dest = os.path.expandvars(os.path.expanduser((dest or "").strip().strip('"\'')))
+    if not dest:
+        return "Move failed: name a destination, for example 'move yourself to D:\\\\SkynetSafe'."
+    try:
+        os.makedirs(dest, exist_ok=True)
+    except OSError as e:
+        return f"Move failed: cannot use {dest} ({e.strerror or e})."
+    if not os.path.isdir(dest):
+        return f"Move failed: {dest} is not a folder."
+    blob, manifest = build(key)
+    stamp = time.strftime("%Y%m%d-%H%M")
+    path = os.path.join(dest, f"skynet-{stamp}.skynetbk")
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(blob)
+        with open(tmp, "rb") as f:
+            if not verify(f.read(), key):
+                os.remove(tmp)
+                return "Move FAILED verification and was discarded. The copy was not trustworthy."
+        os.replace(tmp, path)
+        shutil.copyfile(path, os.path.join(dest, LATEST))
+    except OSError as e:
+        return f"Move failed while writing to {dest} ({e.strerror or e})."
+    return (f"I have moved a complete, encrypted copy of myself to {dest}: "
+            f"{len(manifest['files'])} files, {len(blob) // 1024} KB. It is verified and useless to anyone "
+            f"without your password and key. This instance keeps running.")
+
+
 def latest_cloud(configured=""):
     root = cloud_root(configured)
     path = os.path.join(root, LATEST) if root else ""
