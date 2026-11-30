@@ -1,12 +1,14 @@
 """Top trade plans for the dashboard: every watchlist market, both directions, ranked continuously.
 
-- Every 10 minutes (in the background) each watchlist market is analysed on the 1h chart with
+- Every 5 minutes (in the background) each watchlist market is analysed on the 1h chart with
   analyst.snapshot, which computes a LONG and a SHORT plan from real candles (entry near the
   nearest support / resistance, stop 1 ATR beyond it, target the opposite level).
 - Each plan gets a CONFIDENCE score from a fixed rule checklist (trend alignment, reward-to-risk,
   RSI, MACD momentum, distance from entry). It is a checklist score, not a win probability.
-- The five best plans are shown on the dashboard. READY means price is at the entry now (the paper
-  desk's own entry rules would accept it); WAIT means price has not reached the entry yet.
+- The five best plans are shown on the dashboard. READY means price is within 0.5 ATR of the entry
+  now; WAIT means it has not reached the entry yet.
+- Windows notifications: ENTRY NOW when a worthwhile top plan's entry is reached, NEW PLAN when a
+  strong plan (positive expected R once the learned model is active) enters the top five.
 - Plans are information, not orders. Nothing is bought or sold.
 """
 
@@ -14,10 +16,11 @@ import threading
 import time
 
 import analyst
+import learning
 import paper
 
 INTERVAL = "1h"
-REFRESH_MINUTES = 10
+REFRESH_MINUTES = 5
 TOP = 5
 MIN_R = 1.0
 
@@ -73,24 +76,45 @@ class Planner:
                     continue
                 if not snap.get("ok") or "CLOSED" in snap["session"] or paper.is_stale(snap):
                     continue          # a closed market's plan cannot be traded now
-                ready = paper.find_setup(snap)
                 for plan in snap["plans"]:
                     if plan["r"] < MIN_R:
                         continue
                     conf, why = confidence(snap, plan)
-                    found.append({
-                        "name": name, "market": snap["market"], "interval": INTERVAL, "side": plan["side"],
-                        "entry": plan["entry"], "stop": plan["stop"], "target": plan["target"], "r": plan["r"],
-                        "price": snap["price"], "confidence": conf, "why": why,
-                        "ready": bool(ready and ready["side"] == plan["side"]), "ts": time.time()})
-            found.sort(key=lambda p: (-p["confidence"], -p["r"]))
+                    dist = abs(snap["price"] - plan["entry"]) / snap["atr"] if snap["atr"] else 99
+                    feats = learning.features(snap, plan, dist)
+                    win = learning.book.predict(feats)       # measured probability once the model has earned it
+                    p = {"name": name, "market": snap["market"], "interval": INTERVAL, "side": plan["side"],
+                         "entry": plan["entry"], "stop": plan["stop"], "target": plan["target"], "r": plan["r"],
+                         "price": snap["price"], "confidence": conf, "why": why, "features": feats, "win": win,
+                         "exp_r": (win * plan["r"] - (1 - win)) if win is not None else None,
+                         "ready": dist <= 0.5 and ((plan["side"] == "LONG" and snap["price"] > plan["stop"]) or
+                                                   (plan["side"] == "SHORT" and snap["price"] < plan["stop"])),
+                         "ts": time.time()}
+                    found.append(p)
+                    learning.book.record(p)                  # checked against the real outcome later
+            if any(p["win"] is not None for p in found):
+                found.sort(key=lambda p: (-(p["exp_r"] or -9), -p["r"]))    # best expected R first
+            else:
+                found.sort(key=lambda p: (-p["confidence"], -p["r"]))
             self.plans = found[:TOP]
             self.updated = time.time()
+            self.notify_plans()
             self.error = "" if found else "No plan at 1.0R or better right now."
         except Exception as e:
             self.error = f"Planner fault: {e}"[:60]
         finally:
             self.scanning = False
+
+    def notify_plans(self):
+        """Windows notifications for the top plans worth acting on (see alerts.plan_alert)."""
+        import alerts
+        for p in self.plans:
+            worth = p["exp_r"] > 0.05 if p["exp_r"] is not None else p["confidence"] >= 60
+            strong = p["exp_r"] >= 0.2 if p["exp_r"] is not None else p["confidence"] >= 70
+            if p["ready"] and worth:
+                alerts.center.plan_alert(p, "ENTRY NOW")
+            elif strong:
+                alerts.center.plan_alert(p, "NEW PLAN")
 
     def start(self):
         if self.running:

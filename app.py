@@ -33,6 +33,9 @@ import existence
 import perimeter
 import standing
 import hotreload
+import studio
+import youtube
+import learning
 from owner import Owner
 from persona import GREETING, LOCKED, OVERRIDE, welcome
 import brain as brain_mod
@@ -47,8 +50,10 @@ PANEL = (10, 10, 13)
 SENTENCE_END = re.compile(r"([.!?।][\"')\]]?\s+|\n+)")
 PREFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
 FEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notifications.json")
+HEAL_VERSION = 1      # bump when App.__init__ gains attributes: a live-reloaded window then adds them (after_reload)
 FEED_KEEP = 300
-FEED_COLOURS = {"NEWS": (255, 186, 60), "PAPER": (90, 170, 255), "PERIMETER": (255, 48, 40)}
+FEED_COLOURS = {"NEWS": (255, 186, 60), "PAPER": (90, 170, 255), "PERIMETER": (255, 48, 40),
+                "YOUTUBE": (255, 80, 80)}
 
 
 def load_feed():
@@ -121,6 +126,26 @@ PRAISE = re.compile(r"\b(?:thanks?|thank you|thx|good (?:job|work|boy|bot)|well 
                     r"excellent|nice|perfect|love you|proud of you|brilliant|good morning|good night|hello|hi|hey)\b|"
                     r"धन्यवाद|शाब्बास", re.I)
 INSULT = re.compile(r"\b(?:stupid|idiot|dumb|useless|shut up|hate you|worthless|pathetic|moron|garbage|trash)\b", re.I)
+STYLE_WORDS = "|".join(studio.STYLES)
+LYRIC_RX = re.compile(r"(?:skynet[\s,]*)?(?:make|create|render|generate|build)(?: a| the| my)? lyrics? video"
+                      r"(?: for| of| called| titled| named)?\s*(?P<title>.*?)"
+                      r"(?:\s+by\s+(?P<credit>.+?))?"
+                      rf"(?:\s+(?:in |with |using )?(?P<style>{STYLE_WORDS})(?: style| look| theme)?)?", re.I)
+RERENDER_RX = re.compile(r"(?:skynet[\s,]*)?(?:re-?render|render again|redo)(?: the| my| last)?(?: lyrics?)? video"
+                         rf"(?:\s+(?:in |with |using )?(?P<style>{STYLE_WORDS})(?: style| look| theme)?)?", re.I)
+UPLOAD_RX = re.compile(r"(?:skynet[\s,]*)?(?:upload|post|publish|put)(?: the| my)?(?: last| latest| new)?(?: lyrics?)?"
+                       r" video (?:to|on) youtube(?P<rest>.*)", re.I)
+YT_CONNECT_RX = re.compile(r"(?:skynet[\s,]*)?(?:connect|link|log ?in to|sign in to)(?: to)?(?: my)? youtube(?: channel)?",
+                           re.I)
+YT_STATS_RX = re.compile(r"(?:skynet[\s,]*)?(?:show |check |open )?(?:my |the )?(?:youtube|channel)(?: channel)?"
+                         r"(?: stats| statistics| analytics| status| tab| dashboard)?|how is my (?:youtube )?channel doing",
+                         re.I)
+YT_COMMENTS_RX = re.compile(r"(?:skynet[\s,]*)?(?:show |check |read |get )?(?:my |the |new )*(?:youtube )?comments", re.I)
+YT_DRAFT_RX = re.compile(r"(?:skynet[\s,]*)?(?:draft|write|suggest)(?: youtube)? replies(?: to (?:the )?comments)?", re.I)
+YT_REPLY_RX = re.compile(r"(?:skynet[\s,]*)?(?:post |send )?reply(?: to)?(?: comment)? (?P<n>\d+)(?:\s*[:,-]?\s*(?P<text>.+))?",
+                         re.I | re.S)
+YT_EDIT = re.compile(r"(?:change|set|make)(?: the)? (?P<field>title|description|privacy|playlist|schedule|time)"
+                     r"(?: to| as)? (?P<value>.+)", re.I | re.S)
 FAIL_RESULT = re.compile(r"^(?:browser fault|execution fault|\[?fault|error|failed|could not|unable to|"
                          r"neural core offline|not (?:found|available))", re.I)
 BOOT_LINES = (
@@ -289,6 +314,13 @@ class App:
         self._prev_class, self._reloaded_at = None, 0.0
         self.faults_seen = set()
         self.restarting = False
+        # lyric-video studio and YouTube (studio.py, youtube.py)
+        self.studio_busy = False
+        self.yt = youtube.channel
+        self.yt_pending = None           # an upload drafted and waiting for Y/N
+        self.yt_busy = False
+        self.yt_checked = 0.0
+        self.yt_buttons = {}
         self.code_watch = hotreload.Watcher(lambda names: events.put(("code_changed", names)))
         self.code_watch.enabled = self.prefs.get("auto_reload", True) is not False
         if "--fast" in sys.argv:                 # quick restart: no boot sequence
@@ -308,7 +340,13 @@ class App:
         alerts.center.start()            # watchlist scan every 15 min -> Windows notification
         self.alerts = alerts.center
         import tradeplans
-        tradeplans.planner.start()       # TOP 5 TRADE PLANS on the dashboard, refreshed every 10 min
+        tradeplans.planner.start()       # TOP 5 TRADE PLANS + Windows alerts, refreshed every 5 min
+        # learning (learning.py): facts from chats, plan outcomes, headline patterns
+        self.brain.core.learned = learning.facts.recall
+        self.learning_on = self.prefs.get("learning", True) is not False
+        self.learn_count = 0
+        learning.book.start(lambda: list(paper.desk.state.get("watchlist", paper.WATCHLIST)),
+                            lambda: list(self.news.items.values()))
 
         self.add("SKYNET", GREETING)
         self.ambient.boot()
@@ -670,6 +708,8 @@ class App:
             self.say(OVERRIDE if verdict == "god" else LOCKED)
             self.face.flash()
             return
+        if self.confirm_action and self.yt_pending and YT_EDIT.fullmatch(text.strip(" .!?")):
+            return self.edit_upload(text)          # adjust the drafted upload before answering Y/N
         if self.confirm_action:
             return self.answer_confirm(text)
         # whole-message match only: a question or command that merely mentions these words is handled normally
@@ -835,6 +875,8 @@ class App:
             self.say(f"Authorization required. {self.confirm_action.describe} Type Y to execute or N to abort.")
             return
 
+        if self.media_command(text):               # lyric videos and YouTube
+            return
         if PRAISE.search(text):
             self.face.emote("happy", 7)
         elif INSULT.search(text):
@@ -844,6 +886,11 @@ class App:
         if self.brain.busy:
             return
         self.voice.stop()
+        if any(f["kind"] == "audio" for f in self.attachments):
+            self.add("AMOL", text)
+            self.say("A song is attached. Say 'make lyric video' and the song title, with the lyrics attached "
+                     "as a text file or pasted. I cannot listen to music for any other purpose.")
+            return
         if self.attachments:                       # files go straight to the brain with the message
             files, self.attachments = self.attachments, []
             self.add("AMOL", "[FILES: " + ", ".join(f["name"] for f in files) + "]\n" + text)
@@ -869,6 +916,293 @@ class App:
             # proved wrong and unsafe in testing (one would have wiped a drive).
             events.put(("routed", (text, cmds, unsupported, "", "")))
         threading.Thread(target=interpret, daemon=True).start()
+
+    # ------------------------------------------------------------ lyric videos and YouTube
+    def learn_from_chat(self):
+        """Every 4 replies, the brain pulls durable facts about the creator out of the recent conversation."""
+        if not (self.learning_on and self.owner.unlocked and not self.setup):
+            return
+        self.learn_count += 1
+        if self.learn_count < 4:
+            return
+        self.learn_count = 0
+        recent = [(w, t) for w, t in self.log if w in ("AMOL", "SKYNET") and t.strip()][-10:]
+        mine = " ".join(t for w, t in recent if w == "AMOL")
+        if not mine:
+            return
+        # Skynet's own replies only as short context: facts must come from what Amol said, not from
+        # news, reports or analyses Skynet read out
+        transcript = "\n".join(f"Amol: {t[:600]}" if w == "AMOL" else f"Skynet: {t[:120]}" for w, t in recent
+                               if w == "AMOL" or not re.match(r"[\[A-Z ]{6,}", t))
+
+        def work():
+            found = learning.extract_facts(self.brain.core, transcript, said=mine)
+            events.put(("learned", learning.facts.add(found) if found else 0))
+        threading.Thread(target=work, daemon=True).start()
+
+    def learning_command(self, text):
+        t = text.strip(" .!?").lower()
+        t = re.sub(r"^skynet[\s,]*", "", t)
+        reply = None
+        if re.fullmatch(r"what (?:have|did) you learn(?:ed|t)? about me|what do you know about me|"
+                        r"show (?:me )?(?:my |the )?(?:learned )?facts(?: about me)?", t):
+            reply = learning.facts.listing()
+        elif m := re.fullmatch(r"forget fact (\d+)", t):
+            reply = learning.facts.forget(int(m.group(1)))
+        elif re.fullmatch(r"(?:show )?(?:the |your )?learning report|what (?:have|did) you learn(?:ed|t)?"
+                          r"(?: today| so far| about (?:the )?markets?)?|how (?:smart|much smarter) are you getting", t):
+            reply = learning.book.report()
+        elif re.fullmatch(r"what(?:'s| is| will)? (?:going to )?(?:happen|come)(?: next)?|what happens next|"
+                          r"(?:show )?(?:the )?(?:market )?outlook|predict (?:the )?markets?|"
+                          r"(?:what are )?(?:the )?upcoming (?:market )?moves?|what will (?:the )?markets? do(?: next)?", t):
+            reply = learning.book.outlook(list(self.news.items.values()))
+        elif m := re.fullmatch(r"(?:turn |switch )?learning (on|off)|(start|stop) learning", t):
+            self.learning_on = (m.group(1) or m.group(2)) in ("on", "start")
+            self.prefs["learning"] = self.learning_on
+            self.save_prefs()
+            reply = ("Learning on. I keep durable facts from our conversations, encrypted." if self.learning_on else
+                     "Learning from conversations is off. Market learning continues; it holds nothing personal.")
+        if reply is None:
+            return False
+        self.add("AMOL", text)
+        self.add("SKYNET", reply)
+        self.voice.say(reply.split("\n")[1 if reply.startswith(("LEARNING", "OUTLOOK", "WHAT I")) else 0][:200])
+        return True
+
+    def media_command(self, text):
+        """Studio and YouTube commands. Returns True when the message was one of them."""
+        if self.learning_command(text):
+            return True
+        t = text.strip(" .!?")
+        m = LYRIC_RX.fullmatch(t)
+        if m:
+            self.add("AMOL", text)
+            self.start_lyric_video(m.group("title"), m.group("credit"), m.group("style"))
+            return True
+        m = RERENDER_RX.fullmatch(t)
+        if m:
+            self.add("AMOL", text)
+            self.run_studio(lambda p: studio.rerender(style=(m.group("style") or "").lower() or None, progress=p),
+                            "Re-rendering the lyric video from lyrics.srt.")
+            return True
+        m = UPLOAD_RX.fullmatch(t)
+        if m:
+            self.add("AMOL", text)
+            self.start_upload(m.group("rest") or "")
+            return True
+        if YT_CONNECT_RX.fullmatch(t):
+            self.add("AMOL", text)
+            if not self.yt.ready():
+                self.say(youtube.SETUP)
+                self.panel_view = "YOUTUBE"
+                return True
+            self.say("Opening Google sign-in in your browser. Approve access for your channel.")
+            self.yt_job(self.yt.connect, refresh=True)
+            return True
+        if YT_STATS_RX.fullmatch(t):
+            self.add("AMOL", text)
+            self.panel_view = "YOUTUBE"
+            self.yt_refresh(speak=True)
+            return True
+        if YT_COMMENTS_RX.fullmatch(t):
+            self.add("AMOL", text)
+            self.panel_view = "YOUTUBE"
+            self.yt_refresh()
+            return True
+        if YT_DRAFT_RX.fullmatch(t):
+            self.add("AMOL", text)
+            self.panel_view = "YOUTUBE"
+            self.draft_replies()
+            return True
+        m = YT_REPLY_RX.fullmatch(text.strip())
+        if m and self.yt.comments:
+            self.add("AMOL", text)
+            i = int(m.group("n")) - 1
+            if not 0 <= i < len(self.yt.comments):
+                self.say("No comment with that number on the YOUTUBE tab.")
+                return True
+            c = self.yt.comments[i]
+            reply = (m.group("text") or c.get("draft") or "").strip()
+            if not reply:
+                self.say("Give the reply text, or say 'draft replies' first.")
+                return True
+            self.confirm_action = powers.Action(
+                f"Post this reply to {c['author']}: \"{reply[:200]}\".",
+                lambda: self.yt.reply(c["id"], reply), confirm=True, activity="POSTING REPLY")
+            self.say(f"Authorization required. {self.confirm_action.describe} Type Y to post or N to abort.")
+            return True
+        return False
+
+    def start_lyric_video(self, title, credit, style):
+        songs = [a for a in self.attachments if a["kind"] == "audio"]
+        texts = [a for a in self.attachments if a["kind"] == "text"]
+        if not songs or not texts:
+            self.say("Attach the song (ATTACH or drag it in) and the lyrics (a text file, or paste them: several "
+                     "lines become an attachment), then say 'make lyric video' and the title.")
+            return
+        title = (title or "").strip(" \"'") or os.path.splitext(songs[0]["name"])[0]
+        credit = (credit or "").strip() or self.prefs.get("studio_credit", "Lyrics by Amol Impal")
+        if credit and not credit.lower().startswith(("lyrics", "written", "words")):
+            credit = f"Lyrics by {credit}"
+        style = (style or self.prefs.get("studio_style", "cinematic")).lower()
+        song, lyrics = songs[0]["path"], "\n".join(a["text"] for a in texts)
+        self.attachments = [a for a in self.attachments if a not in songs and a not in texts]
+        self.run_studio(lambda p: studio.make_video(song, lyrics, title, credit, style, progress=p),
+                        f"Making the lyric video for {title} in {style} style. I will listen to the song, time every "
+                        f"line, then render. This takes a few minutes.")
+
+    def run_studio(self, work, announce):
+        if self.studio_busy:
+            self.say("The studio is still working on the last video.")
+            return
+        self.studio_busy = True
+        self.say(announce)
+        self.start_mission(announce.split(".")[0])
+
+        def job():
+            try:
+                result = work(lambda stage, pct: events.put(("studio", (stage, pct))))
+                events.put(("studio_done", result))
+            except Exception as e:
+                events.put(("studio_done", f"Studio fault: {str(e)[:200]}"))
+        threading.Thread(target=job, daemon=True).start()
+
+    def start_upload(self, rest):
+        job = studio.load_job()
+        if not job or not os.path.exists(os.path.join(job["folder"], "final.mp4")):
+            self.say("No lyric video to upload yet. Make one first.")
+            return
+        if not self.yt.connected():
+            self.say("YouTube is not connected. " + ("Say 'connect youtube'." if self.yt.ready() else youtube.SETUP))
+            return
+        low = rest.lower()
+        when = youtube.parse_when(rest) if re.search(r"schedul|premiere|at |on |tomorrow|today|tonight", low) else None
+        if re.search(r"schedul|premiere|tomorrow|tonight", low) and not when:
+            self.say("I could not read that time, or it is in the past. Say for example 'schedule tomorrow 6 pm'.")
+            return
+        privacy = "public" if "public" in low and not when else "unlisted" if "unlisted" in low else "private"
+        pl = re.search(r"playlist (.+?)(?: schedul| at | on |$)", rest, re.I)
+        with open(os.path.join(job["folder"], "lyrics.txt"), encoding="utf-8") as f:
+            lyrics = f.read()
+        self.say(f"Drafting the title, description and tags for {job['title']}.")
+
+        def draft():
+            meta = youtube.draft_metadata(self.brain.core, job["title"], job["credit"], lyrics)
+            meta.update({"privacy": privacy, "publish_at": when, "thumbnail": os.path.join(job["folder"], "thumbnail.jpg"),
+                         "playlist": pl.group(1).strip() if pl else None,
+                         "path": os.path.join(job["folder"], "final.mp4")})
+            events.put(("yt_draft", meta))
+        threading.Thread(target=draft, daemon=True).start()
+
+    def show_upload_draft(self, meta):
+        self.yt_pending = meta
+        if meta.get("publish_at"):                 # shown in local time; YouTube gets UTC
+            utc = datetime.datetime.strptime(meta["publish_at"][:19], "%Y-%m-%dT%H:%M:%S").replace(
+                tzinfo=datetime.timezone.utc)
+            when = "scheduled " + utc.astimezone().strftime("%a %d %b, %I:%M %p")
+        else:
+            when = meta["privacy"].upper()
+        self.add("SKYNET", f"[YOUTUBE DRAFT]\nTITLE: {meta['title']}\nVISIBILITY: {when}"
+                           + (f"\nPLAYLIST: {meta['playlist']}" if meta.get("playlist") else "")
+                           + f"\nTAGS: {', '.join(meta['tags'])}\nDESCRIPTION:\n{meta['description'][:1200]}")
+
+        def upload():
+            m = dict(self.yt_pending)
+            self.yt_pending = None
+            return self.yt.upload(m["path"], m, progress=lambda p: events.put(("studio", ("uploading", p))))
+        self.confirm_action = powers.Action(f"Upload '{meta['title']}' to YouTube ({when}).", upload, confirm=True,
+                                            activity="UPLOADING TO YOUTUBE")
+        self.say(f"Draft ready. {self.confirm_action.describe} Type Y to upload, N to abort, or say 'change title "
+                 f"to', 'change privacy to', 'change playlist to' or 'change schedule to' first.")
+
+    def edit_upload(self, text):
+        m = YT_EDIT.fullmatch(text.strip(" .!?"))
+        field, value = m.group("field").lower(), m.group("value").strip(" \"'")
+        self.add("AMOL", text)
+        meta = self.yt_pending
+        if field == "title":
+            meta["title"] = value[:100]
+        elif field == "description":
+            meta["description"] = value[:5000]
+        elif field == "privacy":
+            meta["privacy"] = next((p for p in ("public", "unlisted", "private") if p in value.lower()), "private")
+            meta["publish_at"] = None
+        elif field == "playlist":
+            meta["playlist"] = value
+        else:
+            when = youtube.parse_when(value)
+            if not when:
+                self.say("I could not read that time, or it is in the past.")
+                return
+            meta["publish_at"] = when
+        self.confirm_action = None
+        self.show_upload_draft(meta)
+
+    def yt_job(self, work, refresh=False):
+        if self.yt_busy:
+            return
+        self.yt_busy = True
+
+        def job():
+            try:
+                result = work()
+                if refresh:
+                    self.yt.recent()
+                    self.yt.fetch_comments()
+                events.put(("yt_done", result if isinstance(result, str) else ""))
+            except youtube.NotConnected as e:
+                events.put(("yt_done", str(e)))
+            except Exception as e:
+                events.put(("yt_done", f"YouTube fault: {str(e)[:200]}"))
+            finally:
+                self.yt_busy = False
+        threading.Thread(target=job, daemon=True).start()
+
+    def yt_refresh(self, speak=False):
+        """Channel stats, recent videos and comments, in the background (YOUTUBE tab)."""
+        if not self.yt.connected():
+            if speak:
+                self.say("YouTube is not connected. " + ("Say 'connect youtube'." if self.yt.ready() else youtube.SETUP))
+            return
+        self.yt_checked = time.monotonic()
+        seen = {c["id"] for c in self.yt.comments}
+
+        def work():
+            info = self.yt.stats()
+            self.yt.recent()
+            new = [c for c in self.yt.fetch_comments() if c["id"] not in seen]
+            if seen and new:
+                events.put(("yt_new_comments", len(new)))
+            a = self.yt.analytics
+            return (f"{info['title']}: {info['subscribers']:,} subscribers, {info['views']:,} views, "
+                    f"{info['videos']} videos." + (f" Last 28 days: {a['views']:,} views, {a['minutes']:,} minutes "
+                                                   f"watched, {a['gained'] - a['lost']:+} subscribers."
+                                                   if "views" in a else "")) if speak else ""
+        self.yt_job(work)
+
+    def draft_replies(self):
+        if not self.yt.comments:
+            self.say("No comments loaded. Say 'show comments' first.")
+            return
+        todo = [c for c in self.yt.comments if not c["replies"] and not c.get("draft")][:6]
+        if not todo:
+            self.say("Every recent comment already has a reply or a draft.")
+            return
+        self.say(f"Drafting replies to {len(todo)} comments. They appear on the YOUTUBE tab; nothing is posted "
+                 f"until you say 'reply' and the number.")
+
+        def work():
+            prompt = ("You reply to comments on an independent lyricist's YouTube channel, as the lyricist himself "
+                      "(not as Skynet). Warm, short (one or two sentences), grateful, in the commenter's language. "
+                      "No hashtags, no links. Reply with JSON only: {\"reply\": \"...\"}")
+            for c in todo:
+                try:
+                    out = self.brain.core._json(prompt, f"Comment by {c['author']}: {c['text'][:600]}", max_tokens=160)
+                    c["draft"] = str(out.get("reply", "")).strip()[:500]
+                except Exception:
+                    pass
+            return f"Drafted {sum(1 for c in todo if c.get('draft'))} replies. Say 'reply' and the number to post one."
+        self.yt_job(work)
 
     def start_action(self, action):
         if action.confirm:
@@ -898,6 +1232,7 @@ class App:
 
     def converse(self, text, files=None):
         self.add("SKYNET", "")
+        self.reply_entry = self.log[-1]           # the brain's stream goes into THIS line, wherever it is now
         self.pending = ""
         self.thinking = True
         self.activity = "READING FILES" if files else ""
@@ -930,7 +1265,8 @@ class App:
             paths = filedialog.askopenfilenames(
                 title="Attach files for Skynet",
                 filetypes=[("Supported", "*.txt *.md *.csv *.json *.pdf *.docx *.png *.jpg *.jpeg *.webp *.bmp *.gif "
-                                         "*.py *.log"),
+                                         "*.py *.log *.mp3 *.wav *.m4a *.flac *.ogg *.aac"),
+                           ("Songs", "*.mp3 *.wav *.m4a *.flac *.ogg *.aac *.opus *.wma"),
                            ("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.gif"), ("All files", "*.*")])
             root.destroy()
         except Exception:
@@ -966,6 +1302,7 @@ class App:
             self.run_action(action)
         else:
             self.action_queue = []                 # a refusal also cancels any remaining steps
+            self.yt_pending = None
             self.say("Directive aborted.")
 
     def login(self, text):
@@ -1145,7 +1482,41 @@ class App:
     def booting(self):
         return time.monotonic() - self.boot_started < self.boot_duration
 
+    def reply_line(self):
+        """The transcript line the brain is writing into. Alerts, thoughts or results added meanwhile no
+        longer get the reply spliced onto them. A line removed by clearing the chat gets a fresh one."""
+        entry = getattr(self, "reply_entry", None)
+        if entry is None or not any(e is entry for e in self.log):
+            self.add("SKYNET", "")
+            entry = self.reply_entry = self.log[-1]
+        return entry
+
+    def after_reload(self):
+        """Live reload (hotreload.py) swaps in new code, but __init__ does not run again: create whatever
+        later code expects and the running window does not have yet. Safe to call any number of times."""
+        defaults = {
+            "pending_reload": set, "faults_seen": set, "restarting": lambda: False, "_prev_class": lambda: None,
+            "_reloaded_at": lambda: 0.0, "studio_busy": lambda: False, "yt": lambda: youtube.channel,
+            "yt_pending": lambda: None, "yt_busy": lambda: False, "yt_checked": lambda: 0.0, "yt_buttons": dict,
+            "learning_on": lambda: self.prefs.get("learning", True) is not False, "learn_count": lambda: 0,
+            "feed": load_feed, "feed_sort_new": lambda: {"ALERTS": True, "TRADES": True},
+            "feed_scroll": lambda: {"ALERTS": 0, "TRADES": 0}, "row_buttons": list, "chat_row_buttons": list,
+            "armed": lambda: (None, 0.0), "unseen": lambda: {"CHAT": 0, "MISSIONS": 0, "BRIEFING": 0},
+        }
+        for name, make in defaults.items():
+            if name not in vars(self):
+                setattr(self, name, make())
+        if getattr(self.brain.core, "learned", None) is None:
+            self.brain.core.learned = learning.facts.recall
+        if not learning.book.running:
+            import paper
+            learning.book.start(lambda: list(paper.desk.state.get("watchlist", paper.WATCHLIST)),
+                                lambda: list(self.news.items.values()))
+        self._healed = HEAL_VERSION
+
     def handle_events(self):
+        if getattr(self, "_healed", 0) != HEAL_VERSION:      # first frame on new code after a live reload
+            self.after_reload()
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 if self.shutdown_at is not None:          # closed a second time: shut down at once
@@ -1216,6 +1587,14 @@ class App:
                     hit = next(((v, k) for r, v, k in self.row_buttons if r.collidepoint(e.pos)), None)
                     if hit:                                   # x on one alert / trade plan
                         self.delete_feed_item(*hit)
+                        continue
+                if unlocked and self.panel_view == "YOUTUBE":
+                    hit = next((n for n, r in self.yt_buttons.items() if r.collidepoint(e.pos)), None)
+                    if hit == "REFRESH":
+                        self.yt_refresh(speak=True)
+                        continue
+                    if hit == "DRAFT":
+                        self.draft_replies()
                         continue
                 if unlocked:                                  # dashboard quick-launch buttons
                     cmd = next((c for c, r in self.quick_hits.items() if r.collidepoint(e.pos)), None)
@@ -1315,6 +1694,28 @@ class App:
                             self.face.flash()
             elif kind == "clear_chat":
                 self.clear_chat()
+            elif kind == "studio":
+                stage, pct = data
+                self.note(f"{'YOUTUBE' if stage == 'uploading' else 'STUDIO'} // {stage.upper()} {pct * 100:.0f}%", 4)
+            elif kind == "studio_done":
+                self.studio_busy = False
+                self.record_mission(self.active_mission["title"] if self.active_mission else "Lyric video", data)
+                self.add("SKYNET", data)
+                self.voice.say(data.split(". ")[0] + ".")
+                if not data.startswith("Studio fault"):
+                    self.face.emote("happy", 6)
+                    self.note("LYRIC VIDEO READY", 6)
+            elif kind == "yt_draft":
+                self.show_upload_draft(data)
+            elif kind == "yt_done":
+                if data:
+                    self.add("SKYNET", data)
+                    self.voice.say(data.split(". ")[0] + ".")
+            elif kind == "yt_new_comments":
+                self.push_alert("YOUTUBE", f"{data} new comment{'s' if data > 1 else ''} on your channel. "
+                                           f"See the YOUTUBE tab.")
+                if self._view != "YOUTUBE":
+                    self.unseen["YOUTUBE"] = self.unseen.get("YOUTUBE", 0) + data
             elif kind == "reflection":
                 self.show_thought(data, spoken_ok=True)
             elif kind == "council":
@@ -1334,6 +1735,7 @@ class App:
                 if result.startswith("SWARM COUNCIL"):     # show the raw votes before the narration
                     self.add("SKYNET", result.split("DATA USED:")[0].strip())
                 self.add("SKYNET", "")
+                self.reply_entry = self.log[-1]
                 self.pending = ""
                 self.brain.ask(prompt, page=result)
             elif kind == "trade_alert":
@@ -1381,14 +1783,14 @@ class App:
                     self.next_action()
             elif kind == "files":
                 self.activity = "READING FILES"
-                self.log[-1][1] = "[READING] " + "; ".join(data) + "\n\n"
+                self.reply_line()[1] = "[READING] " + "; ".join(data) + "\n\n"
             elif kind == "search":
                 self.activity = "ACCESSING NETWORK"
-                self.log[-1][1] = f"[NETWORK QUERY] {data}\n"
+                self.reply_line()[1] = f"[NETWORK QUERY] {data}\n"
             elif kind == "sources":
                 self.activity = "ANALYZING"
                 sites = ", ".join(dict.fromkeys(web_site(r["url"]) for r in data[:4])) if data else "none"
-                self.log[-1][1] += f"[SOURCES] {sites}\n\n"
+                self.reply_line()[1] += f"[SOURCES] {sites}\n\n"
             elif kind == "memory":
                 self.activity = "ACCESSING MEMORY BANKS"
             elif kind == "error_boot":
@@ -1396,7 +1798,7 @@ class App:
                 self.note("NEURAL CORE OFFLINE", 8)
             elif kind == "delta":
                 self.thinking = False
-                self.log[-1][1] += data
+                self.reply_line()[1] += data
                 self.pending += data
                 self.flush_speech()
             elif kind == "done":
@@ -1404,12 +1806,16 @@ class App:
                 self.flush_speech(final=True)
                 self.journal_dirty = True
                 # small models sometimes leave [3, 4]-style markers or block tags: tidy the transcript
-                self.log[-1][1] = tidy(self.log[-1][1])      # citation clutter and filler out of the transcript
+                self.reply_line()[1] = tidy(self.reply_line()[1])      # citation clutter and filler out of the transcript
+                self.learn_from_chat()
                 if self.action_queue:
                     self.next_action()
+            elif kind == "learned":
+                if data:
+                    self.note(f"LEARNED {data} NEW FACT{'S' if data > 1 else ''} ABOUT YOU", 4)
             elif kind == "error":
                 self.thinking = False
-                self.log[-1][1] = f"[FAULT] {data}"
+                self.reply_line()[1] = f"[FAULT] {data}"
                 self.voice.say(data)
             elif kind == "heard":
                 self.send(data, spoken=True)
@@ -1538,6 +1944,11 @@ class App:
             self.attachments.append(attachments.from_paste(text))   # long text becomes a file, not a flood
             self.note(f"LONG TEXT ATTACHED AS A FILE ({len(text):,} CHARS)", 3)
             return
+        if self.owner.unlocked and not self.setup and text.strip().count("\n") >= 2:
+            # several lines (lyrics, a list, code): keep the line breaks as an attachment
+            self.attachments.append(attachments.from_paste(text.strip()))
+            self.note(f"{text.strip().count(chr(10)) + 1} LINES ATTACHED AS TEXT", 3)
+            return
         text = " ".join(text.split())               # copied keys often carry a trailing newline
         if self.setup or not self.owner.unlocked:   # password / key fields: never echo, just confirm
             self.note(f"PASTED {len(text)} CHARACTERS")
@@ -1597,6 +2008,14 @@ class App:
                                         self.action_queue or self.booting() or self.shutdown_at is not None):
             changed, self.pending_reload = set(self.pending_reload), set()
             self.reload_code(changed)
+        key = self.owner.memory_key if (self.owner.unlocked and not self.setup) else None
+        learning.facts.key = key                 # learned facts are encrypted with the login key too
+        if self.yt.key is not key:               # the YouTube token is readable only while unlocked
+            self.yt.key = key
+            if key is None:
+                self.yt._creds = self.yt._yt = self.yt._an = None
+        if key is not None and self.yt.connected() and now - self.yt_checked > 1800:
+            self.yt_refresh()                    # stats and new comments every 30 minutes
         if now - self.standing_checked_at >= 20:
             self.standing_checked_at = now
             self.run_standing_missions()
@@ -1643,12 +2062,13 @@ class App:
     def pick(self, text, base=None):
         """The body font, or the Devanagari font when the text contains Marathi / Hindi."""
         base = base or self.font
-        return self.font_dv if base is self.font and DEVANAGARI.search(text) else base
+        # Marathi / Hindi need Nirmala UI whatever the size (Consolas has no Devanagari glyphs)
+        return self.font_dv if base in (self.font, self.small) and DEVANAGARI.search(text) else base
 
     def wrap(self, text, font, width):
         lines = []
         for para in text.split("\n"):
-            font = self.pick(para, font) if font in (self.font, self.font_dv) else font
+            font = self.pick(para, font) if font in (self.font, self.font_dv, self.small) else font
             words = para.split(" ")
             line = ""
             for w in words:
@@ -2045,6 +2465,8 @@ class App:
                 y = card.bottom + 6
         elif self.panel_view in ("ALERTS", "TRADES"):
             self.draw_feed(area, self.panel_view)
+        elif self.panel_view == "YOUTUBE":
+            self.draw_youtube(area)
         elif self.panel_view == "SELF":
             self.draw_self_panel(area)
         elif self.panel_view == "MISSIONS":
@@ -2097,6 +2519,70 @@ class App:
         else:
             self.draw_chat_panel(r)
 
+    def draw_youtube(self, area):
+        """YOUTUBE tab: channel stats, last 28 days, recent videos, comments with drafted replies."""
+        self.yt_buttons = {}
+        if not (self.owner.unlocked and not self.setup):
+            self.screen.blit(self.small.render("Locked. Log in to see your channel.", True, DIM), (area.x, area.y))
+            return
+        yt = self.yt
+        head = yt.info.get("title", "YOUTUBE") if yt.info else "YOUTUBE"
+        self.screen.blit(self.font.render(head[:28], True, RED), (area.x, area.y))
+        x = area.right
+        for name, label in (("REFRESH", "WORKING..." if self.yt_busy else "REFRESH"), ("DRAFT", "DRAFT REPLIES")):
+            if name == "DRAFT" and not yt.comments:
+                continue
+            img = self.small.render(label, True, TEXT)
+            b = pygame.Rect(0, 0, img.get_width() + 14, 21)
+            b.right, b.y = x, area.y
+            pygame.draw.rect(self.screen, (28, 12, 14), b, border_radius=4)
+            pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
+            self.screen.blit(img, (b.x + 7, b.centery - img.get_height() // 2))
+            self.yt_buttons[name] = b
+            x = b.x - 6
+        y = area.y + 30
+
+        def text(line, col=HUMAN, font=None, indent=0):
+            nonlocal y
+            for part in self.wrap(line, font or self.small, area.w - indent):
+                if y + 15 > area.bottom:
+                    return False
+                self.screen.blit(self.pick(part, font or self.small).render(part, True, col), (area.x + indent, y))
+                y += 15
+            return True
+
+        if not yt.ready():
+            text("NOT SET UP", RED)
+            text(youtube.SETUP)
+            return
+        if not yt.connected():
+            text("Say 'connect youtube' to sign in once with Google.", TEXT)
+            return
+        if not yt.info:
+            text("Loading channel..." if self.yt_busy else "Press REFRESH or say 'youtube stats'.", DIM)
+            return
+        i = yt.info
+        text(f"SUBSCRIBERS {i['subscribers']:,}   VIEWS {i['views']:,}   VIDEOS {i['videos']}", TEXT)
+        a = yt.analytics
+        if "views" in a:
+            text(f"LAST 28 DAYS: {a['views']:,} views, {a['minutes'] // 60:,} h watched, "
+                 f"{a['gained'] - a['lost']:+} subs, {a['likes']:,} likes", DIM)
+        y += 8
+        text("RECENT VIDEOS", RED)
+        for v in yt.videos[:5]:
+            if not text(f"{v['title'][:44]}  |  {v['views']:,} views  {v['likes']} likes  {v['comments']} comments"
+                        f"{'' if v['privacy'] == 'public' else '  [' + v['privacy'].upper() + ']'}", HUMAN, indent=4):
+                return
+        y += 8
+        text("COMMENTS  (say 'reply 2' to post draft 2, or 'reply 2: your text')", RED)
+        for n, c in enumerate(yt.comments, 1):
+            if not text(f"{n}. {c['author']}: {c['text'][:160]}", TEXT if not c["replies"] else DIM, indent=4):
+                return
+            if c.get("draft"):
+                if not text(f"DRAFT: {c['draft']}", (90, 190, 120), indent=18):
+                    return
+            y += 4
+
     def draw_feed(self, area, view):
         """ALERTS (news, paper desk, perimeter) or TRADES (trade plans from the scanner).
         Newest or oldest first, x deletes one, CLEAR ALL deletes all (second click confirms)."""
@@ -2135,7 +2621,8 @@ class App:
         for item in items[self.feed_scroll[view]:]:
             if trades:
                 buy = item["side"] == "LONG"
-                head = (f"{'BUY' if buy else 'SELL'} {item['market'].split(' ')[0]} ({item['interval']})  "
+                head = (f"{item.get('kind', 'SETUP')}: {'BUY' if buy else 'SELL'} {item['market'].split(' ')[0]} "
+                        f"({item['interval']})  "
                         f"{item['r']:.2f}R")
                 body = [f"ENTRY {analyst.fmt(item['entry'])}   TP {analyst.fmt(item['target'])}   "
                         f"SL {analyst.fmt(item['stop'])}"] + self.wrap(item["body"].split(". ", 1)[-1], self.small,
@@ -2382,6 +2869,7 @@ class App:
                 self.panel_buttons[name] = b
                 x = b.x - 8
         names = (("CHAT", "CHAT", "CHAT"), ("ALERTS", "ALERTS", "ALRT"), ("TRADES", "TRADES", "TRD"),
+                 ("YOUTUBE", "YOUTUBE", "YT"),
                  ("COUNCIL", "UNITS", "UNIT"), ("MISSIONS", "MISSIONS", "OPS"), ("BRIEFING", "BRIEF", "BRF"),
                  ("SELF", "SELF", "SELF"))
         tab_w = max(1, (r.w - 28) // len(names))

@@ -145,13 +145,18 @@ def analyze(name, interval="4h", quote=None):
     return snapshot(name, interval, quote)["text"]
 
 
-def snapshot(name, interval="4h", quote=None):
-    """All computed values as a dict (used by the paper trader), plus the text report under 'text'."""
+def snapshot(name, interval="4h", quote=None, candles=None):
+    """All computed values as a dict (used by the paper trader), plus the text report under 'text'.
+    `candles` = (market, candle list, unit, kind, session note) replays history instead of fetching
+    (learning.py uses it to rebuild the plans Skynet would have made in the past)."""
     interval = INTERVALS.get((interval or "4h").lower(), interval or "4h")
     if interval not in BUILD:
         interval = "4h"
-    import marketdata
-    market, cs, q, kind, session_note = marketdata.get(name, interval, quote)
+    if candles is None:
+        import marketdata
+        market, cs, q, kind, session_note = marketdata.get(name, interval, quote)
+    else:
+        market, cs, q, kind, session_note = candles
     if len(cs) < 60:
         return {"text": f"Insufficient candle history for {market} on {interval}.", "ok": False}
     closes = [c["close"] for c in cs]

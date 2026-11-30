@@ -17,3 +17,7 @@ playwright>=1.45
 opencv-python>=4.8,<5
 send2trash>=1.8         # deletions go to the Recycle Bin
 PySocks>=1.7            # silences a urllib3 SOCKS warning at startup
+# lyric-video studio (studio.py) and YouTube channel manager (youtube.py)
+faster-whisper>=1.0     # local speech-to-text: times each lyric line to the singing
+google-api-python-client>=2.100
+google-auth-oauthlib>=1.2

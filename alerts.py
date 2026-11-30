@@ -90,6 +90,39 @@ class AlertCenter:
         self.notify(alert)
         return alert
 
+    def plan_alert(self, plan, kind):
+        """A dashboard trade plan as a Windows notification + TRADES tab entry.
+        kind: 'ENTRY NOW' (price is at the entry) or 'NEW PLAN' (worth a limit order at the entry).
+        The same market and direction is not alerted again for REPEAT_HOURS; at most 6 an hour."""
+        if not self.enabled:
+            return None
+        now = time.time()
+        if any(a["name"] == plan["name"] and a["side"] == plan["side"] and now - a["ts"] < REPEAT_HOURS * 3600
+               and a.get("kind") in (kind, "ENTRY NOW") for a in self.items):
+            return None
+        if sum(1 for a in self.items if now - a["ts"] < 3600 and a.get("kind")) >= 6:
+            return None
+        f = analyst.fmt
+        buy = plan["side"] == "LONG"
+        score = f"win {plan['win'] * 100:.0f}% (measured)" if plan.get("win") is not None else \
+            f"confidence {plan['confidence']}% (checklist)"
+        sym = plan["name"].upper()
+        alert = {
+            "ts": now, "read": False, "kind": kind, "market": plan["market"], "name": plan["name"],
+            "interval": plan["interval"], "side": plan["side"], "entry": plan["entry"], "stop": plan["stop"],
+            "target": plan["target"], "r": round(plan["r"], 2), "win": plan.get("win"),
+            "title": f"SKYNET {kind}: {'BUY' if buy else 'SELL'} {sym} ({plan['interval']})",
+            "body": (f"Entry {f(plan['entry'])}, SL {f(plan['stop'])}, TP {f(plan['target'])}, R:R {plan['r']:.2f}, "
+                     f"{score}. " + ("Price is at the entry now. " if kind == "ENTRY NOW" else
+                                    "Limit order at the entry. ") + "Not an order; your decision."),
+        }
+        self.items.append(alert)
+        self.items = self.items[-KEEP:]
+        self.save()
+        threading.Thread(target=toast, args=(alert["title"], alert["body"]), daemon=True).start()
+        self.notify(alert)
+        return alert
+
     def scan(self):
         found = []
         for name in paper.desk.state.get("watchlist", paper.WATCHLIST):

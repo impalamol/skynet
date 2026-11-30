@@ -23,8 +23,8 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 # dependencies first: a module is reloaded after the modules it imports
 ORDER = ["markets", "marketdata", "analyst", "memory", "web", "persona", "attachments", "paper", "alerts",
-         "news", "tradeplans", "swarm", "standing", "computer", "powers", "brain", "selfmodel", "existence",
-         "perimeter", "journal", "backup", "emergency", "dashboard", "face"]
+         "news", "learning", "tradeplans", "swarm", "standing", "computer", "powers", "brain", "selfmodel", "existence",
+         "perimeter", "journal", "backup", "emergency", "studio", "youtube", "dashboard", "face"]
 NEEDS_RESTART = {"senses", "owner", "browser", "hotreload", "skynet"}   # hardware, security, the reloader itself
 APP_FILE = os.path.join(HERE, "app.py")
 
@@ -110,6 +110,9 @@ def reload(app, changed=None):
             sys.modules["skynet_app_live"] = mod
             app._prev_class, app._reloaded_at = old_cls, time.monotonic()
             app.__class__ = mod.App
+            heal = getattr(app, "after_reload", None)     # create attributes the new code expects
+            if heal:
+                heal()
         # live objects held by the window and the brain switch to their new classes
         holders = [app, getattr(app, "brain", None), getattr(getattr(app, "brain", None), "core", None)]
         for holder in [h for h in holders if h is not None]:

@@ -175,6 +175,14 @@ def relevant(cmd, text):
 
 
 class Brain:
+    # class-level defaults: a brain created by older code and switched to this class by a live reload
+    # (hotreload.py) gets these instead of crashing on attributes its __init__ never set
+    learned = None
+    inner = None
+    recall = None
+    language = "auto"
+    web_enabled = True
+
     def __init__(self):
         self.history = []          # plain question/answer text, no web data
         self.web_enabled = True
@@ -182,6 +190,7 @@ class Brain:
         self.recall = None         # set after login: searches the encrypted conversation journal
         self.language = "auto"     # "mr" = always answer in Marathi
         self.inner = None          # existence.Inner, set by the desktop app
+        self.learned = None        # query -> facts learned about the creator (learning.facts.recall)
         self._gpu_layers = 99      # whole model on the GPU; falls back if memory is short
 
     def _json(self, system, text, max_tokens=200):
@@ -278,6 +287,14 @@ class Brain:
                     "so if it does not answer the question.")
 
         system = SYSTEM_PROMPT + (LANG_MARATHI if self.language == "mr" else "")
+        if self.learned is not None:          # facts learned about the creator from past chats (learning.py)
+            try:
+                known = self.learned(text)
+            except Exception:
+                known = ""
+            if known:
+                system += ("\n\nWHAT YOU HAVE LEARNED ABOUT AMOL from your past conversations (use it naturally when "
+                           "it helps; never recite this list or call it a list):\n" + known)
         try:                                  # measured facts about itself: uptime, process, code, senses
             import selfmodel
             system += selfmodel.model.prompt_block()

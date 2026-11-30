@@ -24,3 +24,13 @@ notifications.json.tmp
 
 # creator's personal notes (kept locally, not published)
 Skynet Commands.docx
+
+# YouTube sign-in (client secret + encrypted token) and studio work files
+youtube/
+studio/
+
+# learning: market record and encrypted facts about the creator
+learning.json
+learning.json.tmp
+learned.enc
+learned.enc.tmp

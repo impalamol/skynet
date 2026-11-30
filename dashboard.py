@@ -127,6 +127,17 @@ def bar(surf, x, y, w, label, pct, small, note=""):
     return y + 28
 
 
+def _learning_status(app):
+    try:
+        import learning
+        s = learning.book.summary()
+        if learning.book.busy and not s["resolved"]:
+            return "STUDYING HISTORY"
+        return f"{len(learning.facts.items)}F {s['resolved']}P {s['patterns']}PAT"
+    except Exception:
+        return "OFFLINE"
+
+
 def rate(n):
     return f"{n / 2**20:.1f} MB/s" if n >= 2**20 else f"{n / 1024:.0f} KB/s"
 
@@ -154,6 +165,7 @@ def draw_left(app, surf, H, small, font, big, t):
             ("NEWS WATCH", f"{len(app.news.items)} HEADLINES"),
             ("ALERTS", f"{app.alerts.unread()} NEW" + ("" if app.alerts.enabled else " | PAUSED")),
             ("PAPER DESK", f"{app.paper.state['equity']:,.0f} | {len(app.paper.state['open'])} OPEN"),
+            ("LEARNING", _learning_status(app)),
             ("VOICE", "ONLINE" if app.voice.enabled and app.voice.available else "MUTED"),
             ("OPTICS", "TRACKING" if app.eyes.face else ("ACTIVE" if app.eyes.on else "OFFLINE"))]
     toggles = [("F5", "VIS", getattr(app, "t800_vision", False)),
@@ -223,7 +235,7 @@ def draw_plans(surf, r, small, t):
         msg = pl.error or "Computing plans from live candles..."
         surf.blit(small.render(msg[:34], True, DIM), (r.x + 10, y + 4))
         return hits
-    card_h, f = 57, analyst.fmt
+    card_h, f = 54, analyst.fmt
     for p in pl.plans:
         if y + card_h > r.bottom - 4:
             break
@@ -234,15 +246,16 @@ def draw_plans(surf, r, small, t):
         pygame.draw.rect(surf, (BUY_EDGE if buy else SELL_EDGE) if hover else
                          ((40, 120, 70) if buy else (130, 34, 30)), card, 1, border_radius=5)
         head = f"{'BUY' if buy else 'SELL'} {p['name'].upper()}"
-        surf.blit(small.render(head, True, BUY_EDGE if buy else (255, 120, 110)), (card.x + 8, card.y + 4))
-        tag = small.render(("READY" if p["ready"] else "WAIT") + f"  CONF {p['confidence']}%", True, TEXT)
-        surf.blit(tag, (card.right - 8 - tag.get_width(), card.y + 4))
-        surf.blit(small.render(f"ENTRY {f(p['entry'])}  R:R {p['r']:.2f}", True, TEXT), (card.x + 8, card.y + 19))
-        surf.blit(small.render(f"TP {f(p['target'])}  SL {f(p['stop'])}", True, TEXT), (card.x + 8, card.y + 33))
-        track = pygame.Rect(card.x + 8, card.y + 50, card.w - 16, 4)       # confidence gauge
+        surf.blit(small.render(head, True, BUY_EDGE if buy else (255, 120, 110)), (card.x + 8, card.y + 3))
+        score = f"WIN {p['win'] * 100:.0f}%" if p.get("win") is not None else f"CONF {p['confidence']}%"
+        tag = small.render(("READY" if p["ready"] else "WAIT") + f"  {score}", True, TEXT)
+        surf.blit(tag, (card.right - 8 - tag.get_width(), card.y + 3))
+        surf.blit(small.render(f"ENTRY {f(p['entry'])}  R:R {p['r']:.2f}", True, TEXT), (card.x + 8, card.y + 18))
+        surf.blit(small.render(f"TP {f(p['target'])}  SL {f(p['stop'])}", True, TEXT), (card.x + 8, card.y + 31))
+        track = pygame.Rect(card.x + 8, card.y + 47, card.w - 16, 4)       # confidence gauge
         pygame.draw.rect(surf, (20, 20, 22), track)
-        pygame.draw.rect(surf, BUY_EDGE if buy else SELL_EDGE,
-                         (track.x, track.y, int(track.w * p["confidence"] / 100), track.h))
+        level = p["win"] * 100 if p.get("win") is not None else p["confidence"]
+        pygame.draw.rect(surf, BUY_EDGE if buy else SELL_EDGE, (track.x, track.y, int(track.w * level / 100), track.h))
         hits[f"analyze {p['name']} on {p['interval']}"] = card
         y = card.bottom + 5
     return hits

@@ -23,6 +23,8 @@ TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".log", ".py", ".js", ".ts",
             ".yaml", ".yml", ".ini", ".cfg", ".toml", ".sql", ".java", ".c", ".cpp", ".h", ".cs", ".go", ".rs",
             ".php", ".rb", ".sh", ".bat", ".ps1", ".srt", ".pine"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+AUDIO_EXT = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus", ".wma"}
+MAX_AUDIO_BYTES = 300 * 1024 * 1024
 
 
 def _decode(raw):
@@ -67,10 +69,12 @@ def load(path):
     name = os.path.basename(path)
     ext = os.path.splitext(name)[1].lower()
     size = os.path.getsize(path)
-    if size > MAX_BYTES:
+    if size > (MAX_AUDIO_BYTES if ext in AUDIO_EXT else MAX_BYTES):
         raise ValueError(f"{name} is {size / 2**20:.0f} MB; the limit is {MAX_BYTES // 2**20} MB.")
     if ext in IMAGE_EXT:
         return {"name": name, "kind": "image", "image": _image(path), "chars": 0}
+    if ext in AUDIO_EXT:                       # songs: for the lyric-video studio (studio.py)
+        return {"name": name, "kind": "audio", "path": os.path.abspath(path), "chars": 0}
     if ext == ".pdf":
         text, pages = _pdf(path)
         return {"name": name, "kind": "text", "text": text, "chars": len(text), "pages": pages}
@@ -101,6 +105,8 @@ def from_paste(text):
 def label(att):
     if att["kind"] == "image":
         return f"{att['name']} (image)"
+    if att["kind"] == "audio":
+        return f"{att['name']} (song)"
     pages = f", {att['pages']} pages" if att.get("pages") else ""
     return f"{att['name']} ({att['chars']:,} chars{pages})"
 
