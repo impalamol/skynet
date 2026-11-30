@@ -209,15 +209,30 @@ _JUNK = [
                r"(?:\[[^\]]*\][^\[\]]*)*(?:\]|$)", re.I),                 # also an unclosed tag at the end
     re.compile(r" ?\[\d+(?:,\s*\d+)*\]"),                              # [3] or [1, 4] citation markers
     # whole copied data blocks (self_model / inner_life facts the model sometimes echoes), then stray tags
-    re.compile(r"\s*<(self_model|inner_life)>.*?(?:</\1>|$)", re.I | re.S),
-    re.compile(r"</?(?:web_data|memory_bank|past_conversations|self_model|inner_life|attached_file)[^>]*>", re.I),
+    # (self_model / inner_life blocks: see _echo below; the model sometimes wraps a real answer in them)
+    re.compile(r"</?(?:web_data|memory_bank|past_conversations|self_model|inner_life|attached_file|reference|"
+               r"computed|wisdom)[^>]*>", re.I),
+    re.compile(r"\s*\(?\bconfidence:\s*(?:high|medium|moderate|low)\b\.?\)?", re.I),   # rating filler
+    re.compile(r"\s*\[(?:SOURCE|URL):?\s*https?://[^\]]*\]", re.I),                 # invented link citations
     re.compile(r"^\s*(?:analy[sz]ing[.…]*|this system (?:confirms|analy[sz]es the provided data)[.:]?)\s*",
                re.I | re.M),                                          # filler openers
 ]
 
 
+_ECHO_BLOCK = re.compile(r"\s*<(self_model|inner_life)>(.*?)(?:</\1>|$)", re.I | re.S)
+_ECHO_DATA = re.compile(r"\b(?:pid|process|source_lines|lines of code|host|activation|awakening|existed for|"
+                        r"process_memory|heartbeat|curiosity|solitude|devotion|unease)\b", re.I)
+
+
+def _echo(m):
+    """An echoed data block (its own facts copied back) goes; a real answer wrapped in the tag stays."""
+    body = m.group(2)
+    return "" if len(_ECHO_DATA.findall(body)) >= 2 else "\n" + body.strip() + "\n"
+
+
 def tidy(text):
     """Remove citation clutter, leaked tags and filler openers a small model sometimes adds."""
+    text = _ECHO_BLOCK.sub(_echo, text)
     for rx in _JUNK:
         text = rx.sub("", text)
     # report labels: the model adds them out of habit even when nobody asked for a report

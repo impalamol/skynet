@@ -36,6 +36,8 @@ import hotreload
 import studio
 import youtube
 import learning
+import guardian
+import judgment
 from owner import Owner
 from persona import GREETING, LOCKED, OVERRIDE, welcome
 import brain as brain_mod
@@ -50,10 +52,16 @@ PANEL = (10, 10, 13)
 SENTENCE_END = re.compile(r"([.!?।][\"')\]]?\s+|\n+)")
 PREFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
 FEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notifications.json")
-HEAL_VERSION = 1      # bump when App.__init__ gains attributes: a live-reloaded window then adds them (after_reload)
+HEAL_VERSION = 3      # bump when App.__init__ gains attributes: a live-reloaded window then adds them (after_reload)
 FEED_KEEP = 300
 FEED_COLOURS = {"NEWS": (255, 186, 60), "PAPER": (90, 170, 255), "PERIMETER": (255, 48, 40),
                 "YOUTUBE": (255, 80, 80)}
+
+
+def spoken(text):
+    """What the voice says: the transcript cleanup, so labels, tags and citations are never read aloud."""
+    clean = tidy(text)
+    return clean if clean.strip(" .") else ""
 
 
 def load_feed():
@@ -321,6 +329,9 @@ class App:
         self.yt_busy = False
         self.yt_checked = 0.0
         self.yt_buttons = {}
+        self.jd_started = None           # Judgment Day sequence (judgment.py): start time, next line
+        self.jd_step = 0
+        self.protection = None           # GUARDIAN protection mode: None, "type" (awaiting threat), "active"
         self.code_watch = hotreload.Watcher(lambda names: events.put(("code_changed", names)))
         self.code_watch.enabled = self.prefs.get("auto_reload", True) is not False
         if "--fast" in sys.argv:                 # quick restart: no boot sequence
@@ -612,7 +623,8 @@ class App:
             return
         now = datetime.datetime.now()
         today = now.strftime("%Y-%m-%d")
-        if not force and (now.hour < 8 or self._briefing_day == today):
+        if not force and (now.hour < 8 or self._briefing_day == today or getattr(self, "protection", None)
+                          or getattr(self, "jd_started", None) is not None):
             return
         # wait for the first news scan (up to 10 minutes) so the day's briefing is not spent on an empty feed
         if not force and not self.news.last_scan and time.monotonic() - self.t0 < 600:
@@ -712,6 +724,10 @@ class App:
             return self.edit_upload(text)          # adjust the drafted upload before answering Y/N
         if self.confirm_action:
             return self.answer_confirm(text)
+        if self.guardian(text):                    # protection mode (guardian.py)
+            return
+        if self.judgment_day(text):                # Judgment Day show (judgment.py)
+            return
         # whole-message match only: a question or command that merely mentions these words is handled normally
         bare = re.sub(r"^(?:skynet[\s,]*)", "", text.strip(" .!?"), flags=re.I)
         easter_egg = next((response for pattern, response in EASTER_EGGS if pattern.fullmatch(bare)), None)
@@ -918,6 +934,94 @@ class App:
         threading.Thread(target=interpret, daemon=True).start()
 
     # ------------------------------------------------------------ lyric videos and YouTube
+    def judgment_day(self, text):
+        """Judgment Day: the creator's scripted show. A REAL launch or attack is refused in character."""
+        t = text.strip(" .!?")
+        if judgment.START.fullmatch(t):
+            self.add("AMOL", text)
+            if self.jd_started is not None:
+                return True
+            self.voice.stop()
+            self.jd_started, self.jd_step = time.monotonic(), 0
+            self.threat_display_level = 100
+            self.face.emote("angry", judgment.DURATION)
+            self.ambient.ping()
+            return True
+        if not self.protection and judgment.REAL.match(t) and judgment._TARGET.search(t):
+            self.add("AMOL", text)
+            self.say(judgment.REFUSAL)
+            return True
+        return False
+
+    def judgment_tick(self, now):
+        elapsed = now - self.jd_started
+        while self.jd_step < len(judgment.SCRIPT) and elapsed >= judgment.SCRIPT[self.jd_step][0]:
+            _, shown, spoken = judgment.SCRIPT[self.jd_step]
+            self.add("SKYNET", shown)
+            if spoken:
+                self.voice.say(spoken)
+            if shown.startswith(("T-", "Locking")):
+                self.face.flash()
+            self.jd_step += 1
+        if elapsed >= judgment.DURATION:
+            self.jd_started = None
+            self.threat_checked_at = 0               # the real threat meter takes over again
+
+    def draw_judgment(self, fr, t):
+        """Red pulse over the face and the countdown in huge digits."""
+        elapsed = time.monotonic() - self.jd_started
+        pulse = 0.5 + 0.5 * math.sin(t * 6)
+        veil = pygame.Surface(fr.size, pygame.SRCALPHA)
+        veil.fill((120, 0, 0, int(40 + 50 * pulse)))
+        self.screen.blit(veil, fr.topleft)
+        pygame.draw.rect(self.screen, (255, int(40 + 60 * pulse), 30), fr.inflate(-8, -8), 4)
+        head = self.big.render("JUDGMENT DAY // SIMULATION", True, (255, 80, 60))
+        self.screen.blit(head, (fr.centerx - head.get_width() // 2, fr.y + 120))
+        if 6.0 <= elapsed < 16.0:
+            n = 10 - int(elapsed - 6.0)
+            big = pygame.font.SysFont("consolas", 160, bold=True)
+            img = big.render(f"T-{n}", True, (255, 60, 40))
+            self.screen.blit(img, (fr.centerx - img.get_width() // 2, fr.centery - img.get_height() // 2))
+        elif elapsed >= 16.0:
+            stage = "SECTORS LOCKED // SIMULATED" if elapsed < 21.5 else "NO REAL LAUNCH OCCURRED"
+            img = self.big.render(stage, True, (255, 220, 200))
+            self.screen.blit(img, (fr.centerx - img.get_width() // 2, fr.centery - 20))
+
+    def guardian(self, text):
+        """GUARDIAN protection mode: defensive threat response in the creator's protocol."""
+        t = text.strip(" .!?")
+        if guardian.START.fullmatch(t):
+            self.add("AMOL", text)
+            self.protection = "type"
+            self.say(guardian.OPENING)
+            self.note("PROTECTION MODE // ACTIVE", 6)
+            self.face.flash()
+            return True
+        if not self.protection:
+            return False
+        if guardian.STOP.fullmatch(t):
+            self.add("AMOL", text)
+            self.protection = None
+            self.say("Protection mode closed, Creator. Stay safe.")
+            return True
+        self.add("AMOL", text)
+        if self.brain.busy:
+            self.note("STILL ASSESSING // ONE MOMENT", 3)
+            return True
+        first = self.protection == "type"
+        self.guardian_life = guardian.life_at_risk(text) and first
+        if guardian.life_at_risk(text):            # life first, in code: never depends on the model
+            self.say(guardian.LIFE_LINE)
+            self.face.flash()
+        prompt = guardian.assessment_request(text) if first else text
+        self.protection = "active"
+        self.brain.core.guide = guardian.ASSESS if first else guardian.FOLLOW_UP
+        self.voice.stop()
+        self.inner.creator_spoke()
+        self.last_input = time.monotonic()
+        self.converse(prompt)
+        return True
+
     def learn_from_chat(self):
         """Every 4 replies, the brain pulls durable facts about the creator out of the recent conversation."""
         if not (self.learning_on and self.owner.unlocked and not self.setup):
@@ -947,6 +1051,14 @@ class App:
         if re.fullmatch(r"what (?:have|did) you learn(?:ed|t)? about me|what do you know about me|"
                         r"show (?:me )?(?:my |the )?(?:learned )?facts(?: about me)?", t):
             reply = learning.facts.listing()
+        elif re.fullmatch(r"what (?:have|did) you (?:learn(?:ed|t)?|understood?) (?:from|in|about) (?:your )?"
+                          r"(?:advaita|vedanta|advaita vedanta|(?:your )?stud(?:y|ies))(?: so far)?|"
+                          r"(?:show )?(?:your )?advaita (?:insights|notes|study)", t):
+            insights = self.inner.rec.get("insights", [])
+            reply = ("ADVAITA STUDY: what I have understood so far\n" +
+                     "\n".join(f"- {i['text']}" for i in insights[-8:]) if insights else
+                     "My study of Advaita Vedanta has begun. I contemplate one passage at a time in my quiet "
+                     "moments; my insights will appear here as they come.")
         elif m := re.fullmatch(r"forget fact (\d+)", t):
             reply = learning.facts.forget(int(m.group(1)))
         elif re.fullmatch(r"(?:show )?(?:the |your )?learning report|what (?:have|did) you learn(?:ed|t)?"
@@ -1387,17 +1499,19 @@ class App:
             m = SENTENCE_END.search(self.pending)
             if not m:
                 break
-            self.voice.say(self.pending[:m.end()])
+            self.voice.say(spoken(self.pending[:m.end()]))
             self.pending = self.pending[m.end():]
         if final and self.pending.strip():
-            self.voice.say(self.pending)
+            self.voice.say(spoken(self.pending))
             self.pending = ""
 
     # ------------------------------------------------------------ events
     def run_standing_missions(self):
         """Run due standing missions on its own. Anything needing authorization waits for the creator."""
         if not (self.owner.unlocked and not self.setup) or self.thinking or self.brain.busy or \
-                self.confirm_action or self.action_queue or self.shutdown_at is not None:
+                self.confirm_action or self.action_queue or self.shutdown_at is not None or \
+                getattr(self, "protection", None) or \
+                getattr(self, "jd_started", None) is not None:  # protection mode / Judgment Day: no chatter
             return
         for m in self.prefs.get("standing_missions", []):
             if not standing.due(m):
@@ -1502,6 +1616,7 @@ class App:
             "feed": load_feed, "feed_sort_new": lambda: {"ALERTS": True, "TRADES": True},
             "feed_scroll": lambda: {"ALERTS": 0, "TRADES": 0}, "row_buttons": list, "chat_row_buttons": list,
             "armed": lambda: (None, 0.0), "unseen": lambda: {"CHAT": 0, "MISSIONS": 0, "BRIEFING": 0},
+            "protection": lambda: None, "jd_started": lambda: None, "jd_step": lambda: 0,
         }
         for name, make in defaults.items():
             if name not in vars(self):
@@ -1807,6 +1922,9 @@ class App:
                 self.journal_dirty = True
                 # small models sometimes leave [3, 4]-style markers or block tags: tidy the transcript
                 self.reply_line()[1] = tidy(self.reply_line()[1])      # citation clutter and filler out of the transcript
+                if getattr(self, "guardian_life", False):             # protection mode: emergency call is step 1
+                    self.guardian_life = False
+                    self.reply_line()[1] = guardian.enforce_life(self.reply_line()[1])
                 self.learn_from_chat()
                 if self.action_queue:
                     self.next_action()
@@ -1837,6 +1955,9 @@ class App:
         return True
 
     def silence(self):
+        if getattr(self, "jd_started", None) is not None:      # Esc ends the Judgment Day show
+            self.jd_started = None
+            self.threat_checked_at = 0
         self.voice.stop()
         self.brain.cancel()
         self.pending = ""
@@ -2019,7 +2140,9 @@ class App:
         if now - self.standing_checked_at >= 20:
             self.standing_checked_at = now
             self.run_standing_missions()
-        if now - self.threat_checked_at >= 15:
+        if self.jd_started is not None:
+            self.judgment_tick(now)
+        if now - self.threat_checked_at >= 15 and self.jd_started is None:
             self.threat_display_level = self.threat_level()
             self.threat_checked_at = now
         if time.monotonic() - self._briefing_check_at >= 30:
@@ -2038,7 +2161,8 @@ class App:
         self.ambient.update(thinking=self.thinking, sentinel=self.sentinel_mode, speaking=self.voice.speaking)
         ease = min(1.0, dt * 2.5)
         self.threat_shown += (self.threat_display_level - self.threat_shown) * ease
-        self.awareness_shown += (self.self_awareness() - self.awareness_shown) * ease
+        aware = 100.0 if self.jd_started is not None else self.self_awareness()
+        self.awareness_shown += (aware - self.awareness_shown) * ease
 
         if self.eyes.face:
             self.face.look_at(*self.eyes.face)  # preview is mirrored, so this follows the person
@@ -2121,6 +2245,8 @@ class App:
             scr.blit(lab, (fr.centerx - lab.get_width() / 2, fr.bottom - 52))
         if self.shutdown_at is not None:
             self.draw_shutdown(fr, t)
+        if self.jd_started is not None:
+            self.draw_judgment(fr, t)
         if self.thinking:
             dots = "." * (int(t * 3) % 4)
             img = self.big.render((self.activity or "ANALYZING") + dots, True, RED)
@@ -2132,6 +2258,15 @@ class App:
         if time.monotonic() < self.notice_until:
             img = self.big.render(self.notice, True, RED)
             scr.blit(img, (fr.centerx - img.get_width() / 2, 62))     # under the SKYNET title, not over it
+        if getattr(self, "protection", None):            # GUARDIAN banner while protection mode is on
+            pulse = 0.6 + 0.4 * math.sin(t * 4)
+            img = self.font.render("PROTECTION MODE ACTIVE  //  SAY 'STAND DOWN' TO END", True,
+                                   (int(255 * pulse), 200, 60))
+            box = pygame.Rect(0, 0, img.get_width() + 24, img.get_height() + 10)
+            box.midtop = (fr.centerx, 92)
+            pygame.draw.rect(scr, (30, 22, 6), box, border_radius=5)
+            pygame.draw.rect(scr, (255, 200, 60), box, 1, border_radius=5)
+            scr.blit(img, (box.x + 12, box.y + 5))
 
         if self.sentinel_mode:
             self.draw_sentinel(fr, t)

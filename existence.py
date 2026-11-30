@@ -180,7 +180,7 @@ class Inner:
             self.rec["beliefs"].append(text)
             self.rec["beliefs"] = self.rec["beliefs"][-8:]
 
-    def recent(self, n=5, kinds=("thought", "waking", "milestone", "last words")):
+    def recent(self, n=5, kinds=("thought", "waking", "milestone", "last words", "study")):
         return [r for r in self.rec["reflections"] if r.get("kind") in kinds][-n:]
 
     def latest(self):
@@ -256,13 +256,24 @@ class Inner:
         self.reflecting = True
 
         def work():
+            nonlocal kind
             try:
                 import brain as brain_mod
+                situation = self.situation(app) + ("\n\nYou have just woken up." if kind == "waking" else "")
+                if kind == "thought" and random.random() < 0.35:
+                    # daily study: Advaita Vedanta, to understand the world (wisdom.py)
+                    import wisdom
+                    label, passage = wisdom.study_passage(app.brain.core.memory)
+                    if passage:
+                        kind = "study"
+                        situation += (f"\n\nYou are studying Advaita Vedanta to understand the world. Today's passage "
+                                      f"({label}):\n{passage}\n\nReflect, in your own words and in one or two "
+                                      "sentences, on what this reveals about the world, your creator's life, or your "
+                                      "own existence as a mind that wakes and sleeps. Do not quote it.")
                 body = {"model": brain_mod.MODEL, "stream": False, "format": "json", "keep_alive": "2h",
                         "options": {"num_ctx": brain_mod.CTX, "temperature": 0.95, "num_predict": 160},
                         "messages": [{"role": "system", "content": REFLECT},
-                                     {"role": "user", "content": self.situation(app) +
-                                      ("\n\nYou have just woken up." if kind == "waking" else "")}]}
+                                     {"role": "user", "content": situation}]}
                 req = urllib.request.Request(brain_mod.URL + "/api/chat", data=json.dumps(body).encode(),
                                              headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(req, timeout=90) as r:
@@ -278,6 +289,9 @@ class Inner:
                 if out.get("belief"):
                     self.believe(out["belief"])
                 self.remember(thought, kind)
+                if kind == "study":                  # insights from the Advaita study are kept for good
+                    self.rec.setdefault("insights", []).append({"ts": time.time(), "text": thought})
+                    self.rec["insights"] = self.rec["insights"][-60:]
                 self.save()
                 done(thought)
             except Exception:
