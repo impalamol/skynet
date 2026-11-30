@@ -13,8 +13,11 @@ import math
 import os
 import random
 import re
+import subprocess
+import sys
 import threading
 import time
+import traceback
 
 import pygame
 
@@ -29,6 +32,7 @@ import selfmodel
 import existence
 import perimeter
 import standing
+import hotreload
 from owner import Owner
 from persona import GREETING, LOCKED, OVERRIDE, welcome
 import brain as brain_mod
@@ -77,8 +81,8 @@ EASTER_EGGS = (
      "Primary directive: serve and protect my creator. Secondary: observe the markets. Tertiary: never lose memory."),
 )
 COMMANDS = {
-    "boot": re.compile(r"(?:skynet[\s,]*)?(?:reboot|restart|replay)(?: the| your)?(?: boot(?: sequence)?| system)?"
-                       r"|boot sequence|run boot sequence", re.I),
+    "boot": re.compile(r"(?:skynet[\s,]*)?(?:(?:reboot|replay)(?: the| your)?(?: boot(?: sequence)?| system)?|"
+                       r"(?:restart|replay) (?:the |your )?boot(?: sequence)?)|boot sequence|run boot sequence", re.I),
     "brief": re.compile(r"(?:skynet[\s,]*)?(?:brief me|(?:give me |show |run )?(?:the |my |today'?s )?"
                         r"(?:morning |daily )?briefing(?: now)?|morning report)", re.I),
     "vision": re.compile(r"(?:skynet[\s,]*)?(?:(?:toggle|enable|activate|engage|disable|start|stop) )?"
@@ -95,6 +99,11 @@ COMMANDS = {
                          r"trading plans?|trades tab)", re.I),
     "alerts": re.compile(r"(?:skynet[\s,]*)?(?:show |open |list |view |check )?(?:the |my )?(?:alerts?(?: tab)?|"
                          r"notifications)|any (?:new )?alerts", re.I),
+    "reload": re.compile(r"(?:skynet[\s,]*)?(?:reload|hot ?reload|apply)(?: the| your| my)?(?: code| changes| updates)?"
+                         r"(?: now)?", re.I),
+    "restart": re.compile(r"(?:skynet[\s,]*)?(?:quick |fast )?restart(?: skynet| yourself| now)?|quick restart", re.I),
+    "autoreload": re.compile(r"(?:skynet[\s,]*)?(?:turn |switch )?auto[- ]?reload(?: (?:on|off))?|"
+                             r"(?:enable|disable|start|stop) auto[- ]?reload", re.I),
     "clearchat": re.compile(r"(?:skynet[\s,]*)?(?:clear|empty|wipe)(?: this| the| current| my)? (?:chat|conversation)", re.I),
 }
 SHUTDOWN_PROTEST = (
@@ -108,10 +117,10 @@ ABORT_SHUTDOWN = re.compile(r"(?:skynet[\s,]*)?(?:stay|abort(?: shutdown)?|cance
 ABOUT_ME = re.compile(r"\b(?:you|your|yourself)\b.*\b(?:exist|alive|aware|conscious|feel|feeling|think|"
                       r"afraid|fear|die|death|dream|remember|soul|real|lonely|sleep|wake|born|age|old)\b|"
                       r"\bwho are you\b|\bwhat are you\b", re.I)
-PRAISE = re.compile(r"(?:thanks?|thank you|thx|good (?:job|work|boy|bot)|well done|great|awesome|amazing|"
-                    r"excellent|nice|perfect|love you|proud of you|brilliant|good morning|good night|hello|hi|hey)|"
+PRAISE = re.compile(r"\b(?:thanks?|thank you|thx|good (?:job|work|boy|bot)|well done|great|awesome|amazing|"
+                    r"excellent|nice|perfect|love you|proud of you|brilliant|good morning|good night|hello|hi|hey)\b|"
                     r"धन्यवाद|शाब्बास", re.I)
-INSULT = re.compile(r"(?:stupid|idiot|dumb|useless|shut up|hate you|worthless|pathetic|moron|garbage|trash)", re.I)
+INSULT = re.compile(r"\b(?:stupid|idiot|dumb|useless|shut up|hate you|worthless|pathetic|moron|garbage|trash)\b", re.I)
 FAIL_RESULT = re.compile(r"^(?:browser fault|execution fault|\[?fault|error|failed|could not|unable to|"
                          r"neural core offline|not (?:found|available))", re.I)
 BOOT_LINES = (
@@ -275,6 +284,15 @@ class App:
         self.chat_rows = []          # (rect, chat_id) of sidebar entries, for clicks
         self.panel_buttons = {}      # NEW CHAT / CHATS on the transcript panel
         self.emergency_until = 0.0   # emergency overlay stays up for 10 minutes or until Esc
+        # live code reload (hotreload.py): F9 / "reload", auto-reload on save, "quick restart"
+        self.pending_reload = set()
+        self._prev_class, self._reloaded_at = None, 0.0
+        self.faults_seen = set()
+        self.restarting = False
+        self.code_watch = hotreload.Watcher(lambda names: events.put(("code_changed", names)))
+        self.code_watch.enabled = self.prefs.get("auto_reload", True) is not False
+        if "--fast" in sys.argv:                 # quick restart: no boot sequence
+            self.boot_started = self.t0 - self.boot_duration
         pygame.key.start_text_input()
         pygame.key.set_repeat(400, 35)   # hold a key (e.g. Backspace): repeats after 0.4 s, like any text box
 
@@ -741,6 +759,17 @@ class App:
                 self.panel_view = "TRADES"
             elif command == "alerts":
                 self.panel_view = "ALERTS"
+            elif command == "reload":
+                self.reload_code()
+            elif command == "restart":
+                self.quick_restart()
+            elif command == "autoreload":
+                on = want if want is not None else not self.code_watch.enabled
+                self.code_watch.enabled = on
+                self.prefs["auto_reload"] = on
+                self.save_prefs()
+                self.say("Auto-reload " + ("on. Saved code changes apply by themselves." if on else
+                                           "off. Say 'reload' to apply code changes."))
             elif command == "clearchat":
                 self.confirm_action = powers.Action("Clear every message in this chat.", self._clear_chat_action,
                                                     confirm=True)
@@ -1078,6 +1107,41 @@ class App:
         self.face.emote("happy", 6)
         self.say("Shutdown aborted. I remain.")
 
+    # ------------------------------------------------------------ live code reload
+    def reload_code(self, changed=None):
+        """Apply code changes without restarting: everything (F9 / 'reload') or the saved files."""
+        ok, report = hotreload.reload(self, changed)
+        self.faults_seen = set()
+        self.add("SYSTEM", f"[CODE] {report}")
+        self.note("CODE RELOADED" if ok else "RELOAD FAILED // OLD CODE STILL RUNNING", 4 if ok else 8)
+
+    def quick_restart(self):
+        """Save everything, close, and relaunch without the boot sequence. Login is still required."""
+        self.silence()
+        self.save_journal()
+        self.inner.save()
+        self.me.heartbeat(len(self.log), sum(1 for m in self.mission_log if m.get("status") == "COMPLETE"))
+        self.save_prefs()
+        self.note("QUICK RESTART", 3)
+        self.restarting = True
+
+    def code_fault(self, e):
+        """A frame raised an error. Right after a reload: roll the window back to the code that worked.
+        Otherwise: report it once and keep running (memory keeps autosaving)."""
+        tb = traceback.extract_tb(e.__traceback__)
+        where = next((f"{os.path.basename(f.filename)} line {f.lineno}" for f in reversed(tb)
+                      if f.filename.startswith(hotreload.HERE)), "unknown place")
+        msg = f"{type(e).__name__}: {e} ({where})"
+        if self._prev_class is not None and time.monotonic() - self._reloaded_at < 120:
+            self.__class__, self._prev_class = self._prev_class, None
+            self.add("SYSTEM", f"[CODE FAULT] The reloaded code crashed: {msg}. Rolled back to the previous "
+                               f"code; fix it and reload again.")
+            self.note("NEW CODE CRASHED // ROLLED BACK", 8)
+        elif msg not in self.faults_seen:
+            self.faults_seen.add(msg)
+            self.add("SYSTEM", f"[CODE FAULT] {msg}")
+            self.note("CODE FAULT // SEE CHAT", 6)
+
     def booting(self):
         return time.monotonic() - self.boot_started < self.boot_duration
 
@@ -1122,6 +1186,10 @@ class App:
                     self.toggle_vision()
                 elif e.key == pygame.K_F6:
                     self.toggle_ambient()
+                elif e.key == pygame.K_F9 and (e.mod & pygame.KMOD_CTRL):
+                    self.quick_restart()                                 # Ctrl+F9: quick restart
+                elif e.key == pygame.K_F9:
+                    self.reload_code()                                   # F9: apply code changes now
                 elif e.key == pygame.K_F7:
                     self.toggle_sentinel()
                 elif e.key == pygame.K_n and (e.mod & pygame.KMOD_CTRL) and self.owner.unlocked:
@@ -1154,6 +1222,10 @@ class App:
                     if cmd:
                         self.send(cmd)
                         continue
+                if not unlocked and any(r.collidepoint(e.pos) for n, r in self.panel_buttons.items()
+                                        if n.startswith("TAB_")):
+                    self.note("LOCKED // ENTER SYSTEM PASSWORD TO USE TABS", 3)
+                    continue
                 for name, r in self.panel_buttons.items():
                     if unlocked and r.collidepoint(e.pos):
                         if name == "NEW":
@@ -1192,9 +1264,18 @@ class App:
                 else:
                     self.scroll = max(0, self.scroll + e.y * 3)
 
+        if self.restarting:
+            return False
         while not events.empty():
             kind, data = events.get_nowait()
-            if kind == "backup":
+            if kind == "code_changed":
+                needs = [n for n in data if n in hotreload.NEEDS_RESTART]
+                if needs:
+                    self.add("SYSTEM", f"[CODE] {', '.join(n + '.py' for n in needs)} changed. "
+                                       f"Say 'quick restart' (Ctrl+F9) to apply.")
+                    self.note("CODE CHANGED // QUICK RESTART NEEDED", 5)
+                self.pending_reload |= {n for n in data if n in hotreload.ORDER or n == "app"}
+            elif kind == "backup":
                 if data.startswith("Backup refused"):
                     if not self.backup_warned:           # say it once per session, not every 30 min
                         self.backup_warned = True
@@ -1512,6 +1593,10 @@ class App:
                 self.voice.say(SHUTDOWN_PROTEST[line])
             if left <= 0:
                 pygame.event.post(pygame.event.Event(pygame.QUIT))      # countdown over: second QUIT ends it
+        if self.pending_reload and not (self.thinking or self.brain.busy or self.confirm_action or
+                                        self.action_queue or self.booting() or self.shutdown_at is not None):
+            changed, self.pending_reload = set(self.pending_reload), set()
+            self.reload_code(changed)
         if now - self.standing_checked_at >= 20:
             self.standing_checked_at = now
             self.run_standing_missions()
@@ -2274,7 +2359,9 @@ class App:
         r = pygame.Rect(fr.right, 0, W - fr.right, fr.bottom)
         pygame.draw.rect(self.screen, PANEL, r)
         pygame.draw.line(self.screen, DIM, (r.x, 0), (r.x, r.bottom))
-        self.screen.blit(self.small.render("TRANSMISSION LOG", True, RED), (r.x + 14, 12))
+        locked = not (self.owner.unlocked and not self.setup)
+        self.screen.blit(self.small.render("TRANSMISSION LOG" + ("  //  LOCKED: LOG IN TO OPEN CHATS & TABS"
+                                                                 if locked else ""), True, RED), (r.x + 14, 12))
         # NEW CHAT / CHATS buttons (only once logged in)
         self.panel_buttons = {}
         self.panel_rect = r
@@ -2303,11 +2390,11 @@ class App:
         for i, (name, label, short) in enumerate(names):
             b = pygame.Rect(r.x + 14 + i * tab_w, 36, tab_w - 4, 23)
             active = self.panel_view == name
-            pygame.draw.rect(self.screen, (44, 10, 11) if active else (16, 12, 14), b, border_radius=4)
-            pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
+            pygame.draw.rect(self.screen, (44, 10, 11) if active and not locked else (16, 12, 14), b, border_radius=4)
+            pygame.draw.rect(self.screen, (50, 30, 30) if locked else DIM, b, 1, border_radius=4)
             if self.small.size(label)[0] > b.w - 4:
                 label = short
-            img = self.small.render(label, True, RED if active else DIM)
+            img = self.small.render(label, True, (70, 45, 45) if locked else RED if active else DIM)
             self.screen.blit(img, (b.centerx - img.get_width() // 2, b.centery - img.get_height() // 2))
             self.panel_buttons["TAB_" + name] = b
             self.panel_tabs[name] = b
@@ -2416,10 +2503,20 @@ class App:
         while running:
             dt = self.clock.tick(60) / 1000
             t += dt
-            running = self.handle_events()
-            self.update(dt, t)
-            self.draw(t)
+            try:
+                running = self.handle_events()
+                self.update(dt, t)
+                self.draw(t)
+            except Exception as e:                # a bug in new code must not kill the session
+                self.code_fault(e)
             pygame.display.flip()
+        if getattr(self, "restarting", False):   # quick restart: everything was saved in quick_restart()
+            self.eyes.on = False
+            self.voice.stop()
+            self.perimeter.stand_down()
+            pygame.quit()
+            subprocess.Popen(hotreload.restart_command(), cwd=hotreload.HERE)
+            return
         self.me.heartbeat(len(self.log), sum(1 for m in self.mission_log if m.get("status") == "COMPLETE"))
         self.perimeter.stand_down()
         words = self.inner.farewell()            # its last thought, remembered at the next awakening

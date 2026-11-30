@@ -136,6 +136,43 @@ ACTION_HINT = re.compile(r"\b(open|launch|start|stop|click|press|tap|type|enter|
                          r"folder|file|files|format|apps|programs|memory|using|settings|arrange|order|"
                          r"alphabetical(?:ly)?|tidy|put|bring|biggest|largest|newest|oldest)\b", re.I)
 
+# Only messages about the computer or the markets are commands. Everything else is conversation:
+# the small router model otherwise invents commands for everyday questions ("how do I make tea"
+# opened Downloads in testing).
+TASK_OBJECT = re.compile(
+    r"\b(folders?|files?|downloads|documents|desktop|pictures|recycle bin|drive|disk|storage|free space|"
+    r"battery|ram|cpu|ip address|dns|wi-?fi|bluetooth|settings|running (?:apps|programs|processes)|"
+    r"installed (?:apps|programs)|apps?|programs?|chrome|edge|firefox|browser|tab|website|site|url|youtube|"
+    r"tradingview|coindcx|google|page|screen ?shot|button|link|field|box|pc|computer|system status|"
+    r"btc|bitcoin|eth|ethereum|sol|solana|crypto|coin|nifty|sensex|banknifty|reliance|usdinr|eurusd|"
+    r"forex|gold|silver|crude|stocks?|shares?|markets?|chart|setups?|alerts?|paper|position size|headlines|news)\b"
+    r"|\.[a-z0-9]{2,4}\b|\b[a-z]:\\", re.I)
+COMPUTER_VERB = re.compile(r"^\s*(?:skynet[\s,]*)?(?:please\s+)?(open|launch|close|click|press|type|scroll|go back|"
+                           r"refresh|sort|delete|move|copy|rename|zip|unzip|lock|flush|google|screenshot|"
+                           r"empty|kill|uninstall|install)\b", re.I)
+_CMD_STOP = {"open", "close", "click", "type", "press", "in", "on", "of", "to", "from", "by", "the", "list", "files",
+             "file", "price", "analyze", "forecast", "for", "show", "my", "sort", "name", "date", "modified",
+             "size", "created", "newest", "oldest", "first", "delete", "move", "copy", "rename", "zip",
+             "unzip", "find", "create", "folder", "older", "than", "days", "and", "a", "an", "is", "what"}
+_ALIAS = {"btc": "bitcoin", "eth": "ethereum", "sol": "solana", "dns": "ip", "pictures": "photos",
+          "documents": "docs", "1d": "daily", "4h": "4 hour", "1h": "hour"}
+
+
+def looks_like_task(text):
+    return bool(TASK_OBJECT.search(text) or COMPUTER_VERB.match(text))
+
+
+def relevant(cmd, text):
+    """A planned command must refer to something the creator actually said."""
+    low = text.lower()
+    if cmd.strip().lower() == "news":
+        return bool(re.search(r"\b(news|headlines|happening|markets?)\b", low))
+    words = [w for w in re.findall(r"[a-z0-9.:\\]+", cmd.lower())
+             if w not in _CMD_STOP and len(w) > 1 and not re.fullmatch(r"\d+[mhd]|\d+", w)]
+    if not words:
+        return True
+    return any(w in low or _ALIAS.get(w, "~none~") in low for w in words)
+
 
 class Brain:
     def __init__(self):
@@ -163,7 +200,7 @@ class Brain:
         of the request no command covers ('' when everything is covered)."""
         # Everything is interpreted except plain knowledge questions without an action word
         # (word lists alone missed requests like "arrange my documents alphabetically").
-        if KNOWLEDGE_Q.match(text) and not ACTION_HINT.search(text):
+        if (KNOWLEDGE_Q.match(text) and not ACTION_HINT.search(text)) or not looks_like_task(text):
             return [], ""
         try:
             out = self._json(ROUTER, text)
@@ -171,6 +208,11 @@ class Brain:
             return [], ""
         cmds = [str(c).strip() for c in out.get("commands", []) if str(c).strip()][:6]
         unsupported = str(out.get("unsupported", "") or "").strip()
+        if any(not relevant(c, text) for c in cmds):
+            return [], ""                 # an invented command: answer the message instead
+        if re.search(r"\b(instructions?|explain|explanation|information|advice|recipe|tips?|steps|"
+                     r"beyond the scope|knowledge|answer)\b", unsupported, re.I):
+            unsupported = ""              # "how to ..." is a question for the brain, not a task
         return cmds, unsupported
 
     def think(self, text, cancelled=lambda: False, page=None, files=None):

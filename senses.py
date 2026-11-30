@@ -223,6 +223,10 @@ def tidy(text):
     # report labels: the model adds them out of habit even when nobody asked for a report
     text = re.sub(r"\s*\[(?:DIRECTIVE RECEIVED|ANALYSIS|THREAT ASSESSMENT|OPTIMAL PATH)\]\s*",
                   " " if len(text) < 400 else "\n", text)
+    # markdown the persona forbids (the transcript is plain text and is read aloud)
+    text = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: m.group(1) or m.group(2), text)
+    text = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", text)                 # headings
+    text = re.sub(r"(?m)^\s*[*•]\s+", "- ", text)                 # "*   item" bullets -> "- item"
     # internal block names leaking into the answer ("The memory_bank details...") -> plain words
     for rx, plain in _LEAKS:
         text = rx.sub(plain, text)
