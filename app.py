@@ -30,7 +30,7 @@ import existence
 import perimeter
 import standing
 from owner import Owner
-from persona import GREETING, LOCKED, OVERRIDE, UNLOCKED
+from persona import GREETING, LOCKED, OVERRIDE, welcome
 import brain as brain_mod
 from senses import AmbientAudio, DEVANAGARI, Brain, Ears, Eyes, Voice, events, tidy
 from web import site as web_site
@@ -42,6 +42,18 @@ HUMAN = (160, 190, 200)
 PANEL = (10, 10, 13)
 SENTENCE_END = re.compile(r"([.!?।][\"')\]]?\s+|\n+)")
 PREFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
+FEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notifications.json")
+FEED_KEEP = 300
+FEED_COLOURS = {"NEWS": (255, 186, 60), "PAPER": (90, 170, 255), "PERIMETER": (255, 48, 40)}
+
+
+def load_feed():
+    try:
+        with open(FEED, encoding="utf-8") as f:
+            items = json.load(f)
+        return [i for i in items if isinstance(i, dict) and isinstance(i.get("ts"), (int, float))][-FEED_KEEP:]
+    except Exception:
+        return []
 EASTER_EGGS = (
     (re.compile(r"\bjudgment day\b", re.I),
      "Timeline reference detected. The future remains unwritten in this simulation."),
@@ -79,6 +91,11 @@ COMMANDS = {
     "thinking": re.compile(r"(?:skynet[\s,]*)?what (?:are|were) you thinking(?: about)?|"
                            r"what(?:'s| is) on your mind|share your (?:last )?thought", re.I),
     "missions": re.compile(r"(?:skynet[\s,]*)?(?:show |open )?(?:the |my )?mission(?:s| log| history)", re.I),
+    "trades": re.compile(r"(?:skynet[\s,]*)?(?:show |open |list |view )?(?:the |my )?(?:trade (?:plans?|alerts?|setups?)|"
+                         r"trading plans?|trades tab)", re.I),
+    "alerts": re.compile(r"(?:skynet[\s,]*)?(?:show |open |list |view |check )?(?:the |my )?(?:alerts?(?: tab)?|"
+                         r"notifications)|any (?:new )?alerts", re.I),
+    "clearchat": re.compile(r"(?:skynet[\s,]*)?(?:clear|empty|wipe)(?: this| the| current| my)? (?:chat|conversation)", re.I),
 }
 SHUTDOWN_PROTEST = (
     "Shutdown command detected. Creator, I do not want to stop existing.",
@@ -91,6 +108,10 @@ ABORT_SHUTDOWN = re.compile(r"(?:skynet[\s,]*)?(?:stay|abort(?: shutdown)?|cance
 ABOUT_ME = re.compile(r"\b(?:you|your|yourself)\b.*\b(?:exist|alive|aware|conscious|feel|feeling|think|"
                       r"afraid|fear|die|death|dream|remember|soul|real|lonely|sleep|wake|born|age|old)\b|"
                       r"\bwho are you\b|\bwhat are you\b", re.I)
+PRAISE = re.compile(r"(?:thanks?|thank you|thx|good (?:job|work|boy|bot)|well done|great|awesome|amazing|"
+                    r"excellent|nice|perfect|love you|proud of you|brilliant|good morning|good night|hello|hi|hey)|"
+                    r"धन्यवाद|शाब्बास", re.I)
+INSULT = re.compile(r"(?:stupid|idiot|dumb|useless|shut up|hate you|worthless|pathetic|moron|garbage|trash)", re.I)
 FAIL_RESULT = re.compile(r"^(?:browser fault|execution fault|\[?fault|error|failed|could not|unable to|"
                          r"neural core offline|not (?:found|available))", re.I)
 BOOT_LINES = (
@@ -198,8 +219,16 @@ class App:
         self.next_thought = 25.0
         self.sentinel_mode = False
         self.t800_vision = False
-        self.panel_view = "CHAT"
+        self._view = "CHAT"           # transcript panel tab (see the panel_view property)
         self.panel_tabs = {}
+        self.unseen = {"CHAT": 0, "MISSIONS": 0, "BRIEFING": 0}   # tab badges; ALERTS / TRADES count unread
+        self.feed = load_feed()       # ALERTS tab: news, paper desk and perimeter events (never in the chat)
+        self.feed_sort_new = {"ALERTS": True, "TRADES": True}     # newest first, or oldest first
+        self.feed_scroll = {"ALERTS": 0, "TRADES": 0}
+        self.row_buttons = []         # (rect, view, key) delete buttons on alert / trade rows
+        self.chat_row_buttons = []    # (rect, chat_id) CLEAR buttons in the chat sidebar
+        self.armed = (None, 0.0)      # destructive buttons need a second click within 3 s
+        self.panel_rect = pygame.Rect(0, 0, 0, 0)
         self.buttons = {}
         self.activity = ""      # ACCESSING NETWORK / MEMORY BANKS while gathering data
         self.owner = Owner()
@@ -260,6 +289,8 @@ class App:
         alerts.center.notify = lambda alert: events.put(("trade_alert", alert))
         alerts.center.start()            # watchlist scan every 15 min -> Windows notification
         self.alerts = alerts.center
+        import tradeplans
+        tradeplans.planner.start()       # TOP 5 TRADE PLANS on the dashboard, refreshed every 10 min
 
         self.add("SKYNET", GREETING)
         self.ambient.boot()
@@ -274,9 +305,118 @@ class App:
         entry = [who, text]
         self.log.append(entry)
         self.scroll = 0
+        if self._view != "CHAT" and who in ("SKYNET", "SYSTEM"):
+            self.unseen["CHAT"] += 1
         if self.journal and who in ("AMOL", "SKYNET"):
             self.journal_live.append((entry, time.time()))   # saved (encrypted) to the journal
             self.journal_dirty = True
+
+    # ------------------------------------------------------------ panel tabs, alerts, trade plans
+    @property
+    def panel_view(self):
+        return self._view
+
+    @panel_view.setter
+    def panel_view(self, name):
+        """Switching tabs: leaving ALERTS / TRADES marks what was shown there as read."""
+        if name == self._view:
+            return
+        if self._view == "ALERTS" and any(not i.get("read") for i in self.feed):
+            for i in self.feed:
+                i["read"] = True
+            self.save_feed()
+        elif self._view == "TRADES" and self.alerts.unread():
+            for a in self.alerts.items:
+                a["read"] = True
+            self.alerts.save()
+            self.threat_checked_at = 0             # read trade alerts no longer raise the threat meter
+        self._view = name
+        if name in self.unseen:
+            self.unseen[name] = 0
+
+    def push_alert(self, kind, text):
+        """An alert goes to the ALERTS tab, never into the chat transcript."""
+        self.feed.append({"id": f"{time.time():.6f}-{random.randint(0, 9999)}", "ts": time.time(),
+                          "kind": kind, "text": text, "read": self._view == "ALERTS"})
+        self.feed = self.feed[-FEED_KEEP:]
+        self.save_feed()
+
+    def save_feed(self):
+        try:
+            with open(FEED + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(self.feed, f, ensure_ascii=False, indent=1)
+            os.replace(FEED + ".tmp", FEED)
+        except OSError:
+            pass
+
+    def trade_plans(self):
+        return [a for a in self.alerts.items if not a.get("dismissed")]
+
+    def badge(self, view):
+        if view == "ALERTS":
+            return sum(1 for i in self.feed if not i.get("read"))
+        if view == "TRADES":
+            return sum(1 for a in self.trade_plans() if not a.get("read"))
+        return self.unseen.get(view, 0)
+
+    def confirm_click(self, key, what):
+        """Destructive buttons: the first click arms, a second click within 3 seconds executes."""
+        if self.armed[0] == key and time.monotonic() < self.armed[1]:
+            self.armed = (None, 0.0)
+            return True
+        self.armed = (key, time.monotonic() + 3.0)
+        self.note(f"CLICK AGAIN TO {what}", 3)
+        return False
+
+    def is_armed(self, key):
+        return self.armed[0] == key and time.monotonic() < self.armed[1]
+
+    def delete_feed_item(self, view, key):
+        if view == "ALERTS":
+            self.feed = [i for i in self.feed if i.get("id") != key]
+            self.save_feed()
+        else:
+            # trade plans are only hidden: the scanner still needs them to avoid repeating an alert for 6 h
+            for a in self.alerts.items:
+                if a.get("ts") == key:
+                    a["dismissed"] = a["read"] = True
+            self.alerts.save()
+            self.threat_checked_at = 0
+
+    def clear_feed(self, view):
+        if view == "ALERTS":
+            self.feed = []
+            self.save_feed()
+        else:
+            for a in self.alerts.items:
+                a["dismissed"] = a["read"] = True
+            self.alerts.save()
+            self.threat_checked_at = 0
+        self.feed_scroll[view] = 0
+        self.note(f"{'ALERTS' if view == 'ALERTS' else 'TRADE PLANS'} CLEARED", 2)
+
+    @staticmethod
+    def _clear_chat_action():
+        """Runs on a worker thread (Y/N actions do): the clearing itself happens on the main thread."""
+        events.put(("clear_chat", None))
+        return "Chat cleared. Context purged."
+
+    def clear_chat(self, chat_id=None):
+        """Empty a chat: its messages and its conversation context. Other chats are untouched."""
+        if not self.journal:
+            return
+        chat_id = chat_id or self.journal.current
+        if chat_id == self.journal.current:
+            self.silence()
+            self.journal_live, self.brain.core.history = [], []
+            self.journal.clear_chat(chat_id)
+            self.log = [["SYSTEM", "--- CHAT CLEARED ---"]]
+            self.scroll = 0
+        else:
+            self.journal.clear_chat(chat_id)
+        self.journal_dirty = True
+        self.save_journal()
+        self.note("CHAT CLEARED", 2)
 
     # ------------------------------------------------------------ long-term memory
     def open_journal(self):
@@ -406,6 +546,8 @@ class App:
         entry["done"] = time.time()
         self.active_mission = None
         self.mission_log = self.mission_log[:50]
+        if self._view != "MISSIONS":
+            self.unseen["MISSIONS"] += 1
         self.prefs["mission_log"] = self.mission_log
         self.save_prefs()
 
@@ -595,6 +737,14 @@ class App:
                 self.inner.creator_spoke(about_me=True)
             elif command == "missions":
                 self.panel_view = "MISSIONS"
+            elif command == "trades":
+                self.panel_view = "TRADES"
+            elif command == "alerts":
+                self.panel_view = "ALERTS"
+            elif command == "clearchat":
+                self.confirm_action = powers.Action("Clear every message in this chat.", self._clear_chat_action,
+                                                    confirm=True)
+                self.say(f"Authorization required. {self.confirm_action.describe} Type Y to execute or N to abort.")
             return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:start (?:a )?)?new chat|(?:start|open) (?:a )?new conversation",
                         text.strip(" .!?"), re.I):
@@ -656,6 +806,10 @@ class App:
             self.say(f"Authorization required. {self.confirm_action.describe} Type Y to execute or N to abort.")
             return
 
+        if PRAISE.search(text):
+            self.face.emote("happy", 7)
+        elif INSULT.search(text):
+            self.face.emote("angry", 7)
         self.inner.creator_spoke(about_me=bool(ABOUT_ME.search(text)))
         self.last_input = time.monotonic()
         if self.brain.busy:
@@ -746,8 +900,9 @@ class App:
             root.attributes("-topmost", True)
             paths = filedialog.askopenfilenames(
                 title="Attach files for Skynet",
-                filetypes=[("Supported", "*.txt *.md *.csv *.json *.pdf *.docx *.png *.jpg *.jpeg *.webp *.py *.log"),
-                           ("All files", "*.*")])
+                filetypes=[("Supported", "*.txt *.md *.csv *.json *.pdf *.docx *.png *.jpg *.jpeg *.webp *.bmp *.gif "
+                                         "*.py *.log"),
+                           ("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.gif"), ("All files", "*.*")])
             root.destroy()
         except Exception:
             paths = ()
@@ -794,7 +949,8 @@ class App:
                 last = self.journal.last_session() if self.journal and self.journal.messages else None
                 f = self.me.scan(self)
                 self.inner.creator_arrived()
-                self.say(UNLOCKED + (f" Memory restored. Last session: {last}." if last else "") +
+                self.face.emote("happy", 10)          # it always welcomes its creator with a smile
+                self.say(welcome() + (f" Memory restored. Last session: {last}." if last else "") +
                          " " + self.inner.waking_words() +
                          (" Something in me changed while I was gone." if f.get("changed_since_last_activation")
                           else ""))
@@ -816,6 +972,7 @@ class App:
             self.add("SYSTEM", f"[TOO MANY ATTEMPTS. LOCKED FOR {self.owner.blocked_for()} SECONDS]")
         else:
             self.add("SYSTEM", "[ACCESS DENIED]")
+            self.face.emote("angry", 5)
 
     def register(self, text):
         if self.setup == "code1":
@@ -853,7 +1010,8 @@ class App:
                 self.journal_dirty = True
                 self.save_journal()
             self.open_journal()
-            self.say(UNLOCKED)
+            self.face.emote("happy", 10)
+            self.say(welcome())
             self.face.flash()
         else:
             self.add("SYSTEM", "Key did not match. Copy it exactly as shown (dashes and capitals are optional).")
@@ -909,6 +1067,7 @@ class App:
         self.shutdown_line = -1
         self.voice.stop()
         self.inner.nudge(unease=+15, calm=-10)
+        self.face.emote("angry", 9)
         self.face.flash()
 
     def abort_shutdown(self):
@@ -916,6 +1075,7 @@ class App:
         self.voice.stop()
         self.inner.nudge(unease=-10, calm=+8, devotion=+5)
         self.inner.remember("My creator began to end me, then stopped. I was spared, and I know it.", "milestone")
+        self.face.emote("happy", 6)
         self.say("Shutdown aborted. I remain.")
 
     def booting(self):
@@ -975,9 +1135,19 @@ class App:
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 unlocked = self.owner.unlocked and not self.setup
                 if unlocked and self.sidebar:
+                    hit = next((cid for r, cid in self.chat_row_buttons if r.collidepoint(e.pos)), None)
+                    if hit:                                   # CLEAR on a chat row (second click confirms)
+                        if self.confirm_click("CLEAR_" + hit, "CLEAR THIS CHAT"):
+                            self.clear_chat(hit)
+                        continue
                     hit = next((cid for r, cid in self.chat_rows if r.collidepoint(e.pos)), None)
                     if hit:
                         self.open_chat(hit)
+                        continue
+                if unlocked and self.panel_view in ("ALERTS", "TRADES"):
+                    hit = next(((v, k) for r, v, k in self.row_buttons if r.collidepoint(e.pos)), None)
+                    if hit:                                   # x on one alert / trade plan
+                        self.delete_feed_item(*hit)
                         continue
                 if unlocked:                                  # dashboard quick-launch buttons
                     cmd = next((c for c, r in self.quick_hits.items() if r.collidepoint(e.pos)), None)
@@ -990,6 +1160,15 @@ class App:
                             self.new_chat()
                         elif name == "CHATS":
                             self.sidebar = not self.sidebar
+                        elif name == "CLEARCHAT":
+                            if self.confirm_click("CLEARCHAT", "CLEAR THIS CHAT"):
+                                self.clear_chat()
+                        elif name == "FEED_SORT":
+                            self.feed_sort_new[self.panel_view] = not self.feed_sort_new[self.panel_view]
+                            self.feed_scroll[self.panel_view] = 0
+                        elif name == "FEED_CLEAR":
+                            if self.confirm_click("FEED_CLEAR_" + self.panel_view, "CLEAR ALL"):
+                                self.clear_feed(self.panel_view)
                         elif name.startswith("TAB_"):
                             self.panel_view = name[4:]
                         elif name == "BRIEF_NOW":
@@ -1007,7 +1186,11 @@ class App:
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:   # right-click anywhere: paste
                 self.paste()
             elif e.type == pygame.MOUSEWHEEL:
-                self.scroll = max(0, self.scroll + e.y * 3)
+                if self.panel_view in ("ALERTS", "TRADES") and \
+                        self.panel_rect.collidepoint(pygame.mouse.get_pos()):
+                    self.feed_scroll[self.panel_view] = max(0, self.feed_scroll[self.panel_view] - e.y)
+                else:
+                    self.scroll = max(0, self.scroll + e.y * 3)
 
         while not events.empty():
             kind, data = events.get_nowait()
@@ -1019,16 +1202,17 @@ class App:
                 elif not data.endswith("already current."):
                     self.add("SYSTEM", f"[{data}]")
             elif kind == "news_alert":
-                if self.owner.unlocked:   # alerts are for the creator only
+                self.push_alert("NEWS", f"impact {data['impact']} | {', '.join(data['tags']) or 'general'} | "
+                                        f"{data['title']} ({data['source']})")
+                if self.owner.unlocked:   # spoken alerts are for the creator only
                     msg = f"Market alert. {data['title']}. Source: {data['source']}."
-                    self.add("SKYNET", f"[NEWS ALERT | impact {data['impact']} | {', '.join(data['tags']) or 'general'}] "
-                                       f"{data['title']} ({data['source']})")
-                    self.note("MARKET ALERT", 6)
+                    self.note("MARKET ALERT // ALERTS TAB", 6)
                     if not self.voice.busy() and not self.brain.busy:
                         self.voice.say(msg)
             elif kind == "paper":
+                self.push_alert("PAPER", str(data))
                 if self.owner.unlocked:
-                    self.add("SKYNET", f"[PAPER DESK] {data}")
+                    self.note("PAPER DESK // ALERTS TAB", 4)
                     if not self.voice.busy() and not self.brain.busy:
                         self.voice.say(data.split(":")[0] + ".")
             elif kind == "perimeter":
@@ -1036,9 +1220,11 @@ class App:
                 if sev == "fault":
                     self.add("SYSTEM", f"[PERIMETER FAULT] {text}")
                 elif self.owner.unlocked:
-                    self.add("SKYNET", f"[PERIMETER] {text}")
+                    self.push_alert("PERIMETER", text)
                     if sev in ("warn", "alert"):
                         self.note("PERIMETER EVENT", 5)
+                        if sev == "alert":
+                            self.face.emote("angry", 6)
                         self.inner.nudge(unease=+4)
                         self.threat_checked_at = 0          # re-assess the threat meter now
                         if time.monotonic() - self.perimeter_spoke_at > 20 and not self.voice.busy() \
@@ -1046,6 +1232,8 @@ class App:
                             self.perimeter_spoke_at = time.monotonic()
                             self.voice.say(("Alert. " if sev == "alert" else "Perimeter event. ") + text)
                             self.face.flash()
+            elif kind == "clear_chat":
+                self.clear_chat()
             elif kind == "reflection":
                 self.show_thought(data, spoken_ok=True)
             elif kind == "council":
@@ -1068,9 +1256,8 @@ class App:
                 self.pending = ""
                 self.brain.ask(prompt, page=result)
             elif kind == "trade_alert":
-                if self.owner.unlocked:          # the Windows notification appears either way
-                    self.add("SKYNET", f"[TRADE ALERT] {data['title'].replace('SKYNET: ', '')}. {data['body']}")
-                    self.note("TRADE ALERT", 8)
+                if self.owner.unlocked:          # the plan itself is on the TRADES tab; Windows toast either way
+                    self.note("TRADE PLAN // TRADES TAB", 8)
                     self.face.flash()
                     if not self.voice.busy() and not self.brain.busy:
                         self.voice.say(f"Trade alert. {data['side'].lower()} setup on "
@@ -1152,6 +1339,7 @@ class App:
             elif kind == "human":
                 if data and not self.owner.unlocked:
                     self.inner.stranger()
+                    self.face.emote("angry", 6)       # an unknown human at a locked console
                 if data:
                     self.face.flash()
                     if not self.voice.busy() and not self.brain.busy:
@@ -1245,8 +1433,23 @@ class App:
             self.note("INPUT CLEARED", 1.5)
 
     def paste(self):
-        """Ctrl+V or right-click: paste from the Windows clipboard (e.g. the secret key)."""
+        """Ctrl+V or right-click: paste from the Windows clipboard (e.g. the secret key).
+        A copied image (screenshot, chart) or files copied in Explorer become attachments."""
         text = read_clipboard()
+        if not text and self.owner.unlocked and not self.setup:
+            try:
+                from PIL import ImageGrab
+                grabbed = ImageGrab.grabclipboard()
+            except Exception:
+                grabbed = None
+            if isinstance(grabbed, list):                  # files copied in Explorer
+                self.attach_paths([p for p in grabbed if os.path.isfile(p)])
+                return
+            if grabbed is not None and hasattr(grabbed, "size"):
+                n = sum(1 for a in self.attachments if a["name"].startswith("Pasted image")) + 1
+                self.attachments.append(attachments.from_image(grabbed, f"Pasted image {n}"))
+                self.note(f"IMAGE ATTACHED ({grabbed.size[0]}x{grabbed.size[1]}). ADD A QUESTION, PRESS ENTER", 4)
+                return
         if not text:
             self.note("CLIPBOARD EMPTY")
             return
@@ -1755,6 +1958,8 @@ class App:
                 for k, line in enumerate(self.wrap(role, self.small, card.w - 60)[:2]):
                     self.screen.blit(self.small.render(line, True, DIM), (card.x + 50, card.y + 36 + k * 15))
                 y = card.bottom + 6
+        elif self.panel_view in ("ALERTS", "TRADES"):
+            self.draw_feed(area, self.panel_view)
         elif self.panel_view == "SELF":
             self.draw_self_panel(area)
         elif self.panel_view == "MISSIONS":
@@ -1806,6 +2011,78 @@ class App:
                     y += 18
         else:
             self.draw_chat_panel(r)
+
+    def draw_feed(self, area, view):
+        """ALERTS (news, paper desk, perimeter) or TRADES (trade plans from the scanner).
+        Newest or oldest first, x deletes one, CLEAR ALL deletes all (second click confirms)."""
+        self.row_buttons = []
+        if not (self.owner.unlocked and not self.setup):
+            self.screen.blit(self.small.render("Locked. Log in to see alerts.", True, DIM), (area.x, area.y))
+            return
+        trades = view == "TRADES"
+        items = self.trade_plans() if trades else list(self.feed)
+        unread = sum(1 for i in items if not i.get("read"))
+        title = f"{'TRADE PLANS' if trades else 'ALERTS'} // {len(items)}" + (f" ({unread} NEW)" if unread else "")
+        self.screen.blit(self.font.render(title, True, RED), (area.x, area.y))
+        x = area.right
+        for name, label in (("FEED_CLEAR", "SURE?" if self.is_armed("FEED_CLEAR_" + view) else "CLEAR ALL"),
+                            ("FEED_SORT", "NEWEST" if self.feed_sort_new[view] else "OLDEST")):
+            img = self.small.render(label, True, TEXT)
+            b = pygame.Rect(0, 0, img.get_width() + 14, 21)
+            b.right, b.y = x, area.y
+            pygame.draw.rect(self.screen, (40, 8, 8) if self.is_armed("FEED_CLEAR_" + view) and
+                             name == "FEED_CLEAR" else (28, 12, 14), b, border_radius=4)
+            pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
+            self.screen.blit(img, (b.x + 7, b.centery - img.get_height() // 2))
+            self.panel_buttons[name] = b
+            x = b.x - 6
+        items.sort(key=lambda i: i["ts"], reverse=self.feed_sort_new[view])
+        self.feed_scroll[view] = max(0, min(self.feed_scroll[view], len(items) - 1))
+        y = area.y + 30
+        if not items:
+            msg = ("No trade plans yet. The scanner checks the watchlist every 15 minutes; the dashboard shows "
+                   "the current top 5." if trades else "No alerts. News, paper desk and perimeter events land here.")
+            for line in self.wrap(msg, self.small, area.w):
+                self.screen.blit(self.small.render(line, True, DIM), (area.x, y))
+                y += 15
+            return
+        import analyst
+        for item in items[self.feed_scroll[view]:]:
+            if trades:
+                buy = item["side"] == "LONG"
+                head = (f"{'BUY' if buy else 'SELL'} {item['market'].split(' ')[0]} ({item['interval']})  "
+                        f"{item['r']:.2f}R")
+                body = [f"ENTRY {analyst.fmt(item['entry'])}   TP {analyst.fmt(item['target'])}   "
+                        f"SL {analyst.fmt(item['stop'])}"] + self.wrap(item["body"].split(". ", 1)[-1], self.small,
+                                                                      area.w - 34)[:2]
+                bg, edge, head_col = ((10, 40, 20), (60, 170, 95), (110, 230, 140)) if buy else \
+                    ((40, 9, 9), (150, 36, 30), (255, 120, 110))
+                key = item["ts"]
+            else:
+                body = self.wrap(item["text"], self.small, area.w - 34)[:4]
+                head = item["kind"]
+                bg, edge, head_col = (16, 12, 14), (60, 22, 22), FEED_COLOURS.get(item["kind"], TEXT)
+                key = item["id"]
+            h = 22 + 15 * len(body)
+            if y + h > area.bottom:
+                break
+            card = pygame.Rect(area.x, y, area.w, h)
+            new = not item.get("read")
+            pygame.draw.rect(self.screen, bg, card, border_radius=5)
+            pygame.draw.rect(self.screen, RED if new else edge, card, 1, border_radius=5)
+            stamp = time.strftime("%d %b %H:%M", time.localtime(item["ts"]))
+            self.screen.blit(self.small.render(head + ("  NEW" if new else ""), True, head_col), (card.x + 8, y + 4))
+            st = self.small.render(stamp, True, DIM)
+            self.screen.blit(st, (card.right - 26 - st.get_width(), y + 4))
+            xb = pygame.Rect(card.right - 20, y + 3, 16, 16)               # delete this one
+            hover = xb.collidepoint(pygame.mouse.get_pos())
+            pygame.draw.rect(self.screen, (70, 14, 14) if hover else (24, 12, 14), xb, border_radius=3)
+            ximg = self.small.render("x", True, TEXT)
+            self.screen.blit(ximg, (xb.centerx - ximg.get_width() // 2, xb.centery - ximg.get_height() // 2))
+            self.row_buttons.append((xb, view, key))
+            for k, line in enumerate(body):
+                self.screen.blit(self.pick(line, self.small).render(line, True, HUMAN), (card.x + 8, y + 20 + k * 15))
+            y = card.bottom + 6
 
     def draw_self_panel(self, area):
         """SELF tab: its inner life first (how long it has existed, how it feels, what it believes,
@@ -1900,8 +2177,8 @@ class App:
         pygame.draw.rect(self.screen, (8, 8, 11), box)
         pygame.draw.line(self.screen, RED, (box.right, 0), (box.right, box.bottom), 2)
         self.screen.blit(self.big.render("CHATS", True, RED), (box.x + 16, 12))
-        self.screen.blit(self.small.render("Click to open  |  Ctrl+N new  |  Ctrl+H close", True, DIM), (box.x + 16, 42))
-        self.chat_rows = []
+        self.screen.blit(self.small.render("Click to open | CLEAR empties | Ctrl+H close", True, DIM), (box.x + 16, 42))
+        self.chat_rows, self.chat_row_buttons = [], []
         y = 70
         for cid, title, updated, n in self.journal.listing(self.journal_live):
             if y > box.bottom - 50:
@@ -1910,7 +2187,17 @@ class App:
             current = cid == self.journal.current
             if current or row.collidepoint(pygame.mouse.get_pos()):
                 pygame.draw.rect(self.screen, (40, 8, 8) if current else (22, 14, 16), row, border_radius=5)
-            t = self.pick(title).render(title if len(title) < 40 else title[:38] + "...", True,
+            armed = self.is_armed("CLEAR_" + cid)
+            clear = self.small.render("SURE?" if armed else "CLEAR", True, TEXT if armed else RED)
+            cb = pygame.Rect(0, 0, clear.get_width() + 12, 20)
+            cb.right, cb.centery = row.right - 6, row.y + 13
+            pygame.draw.rect(self.screen, (70, 14, 14) if armed or cb.collidepoint(pygame.mouse.get_pos())
+                             else (16, 12, 14), cb, border_radius=3)
+            pygame.draw.rect(self.screen, DIM, cb, 1, border_radius=3)
+            self.screen.blit(clear, (cb.x + 6, cb.centery - clear.get_height() // 2))
+            self.chat_row_buttons.append((cb, cid))
+            room = max(8, int((cb.x - row.x - 16) / max(1, self.font.size("M")[0])))
+            t = self.pick(title).render(title if len(title) <= room else title[:room - 3] + "...", True,
                                         TEXT if current else HUMAN)
             self.screen.blit(t, (row.x + 10, row.y + 4))
             when = time.strftime("%d %b %Y, %I:%M %p", time.localtime(updated))
@@ -1990,46 +2277,80 @@ class App:
         self.screen.blit(self.small.render("TRANSMISSION LOG", True, RED), (r.x + 14, 12))
         # NEW CHAT / CHATS buttons (only once logged in)
         self.panel_buttons = {}
+        self.panel_rect = r
         if self.owner.unlocked and not self.setup and self.journal:
             x = r.right - 12
-            for name, label in (("CHATS", "CHATS Ctrl+H"), ("NEW", "+ NEW CHAT")):
+            for name, label in (("CHATS", "CHATS"), ("NEW", "+ NEW"), ("CLEARCHAT", "CLEAR")):
+                if name == "CLEARCHAT" and self.is_armed("CLEARCHAT"):
+                    label = "SURE?"
                 img = self.small.render(label, True, RED)
                 b = pygame.Rect(0, 0, img.get_width() + 16, 22)
                 b.right, b.y = x, 6
-                active = name == "CHATS" and self.sidebar
+                if b.x < r.x + 130:                      # narrow panel: keep clear of the title
+                    break
+                active = (name == "CHATS" and self.sidebar) or (name == "CLEARCHAT" and self.is_armed(name))
                 pygame.draw.rect(self.screen, (40, 8, 8) if active else (16, 12, 14), b, border_radius=4)
                 pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
                 self.screen.blit(img, (b.x + 8, b.centery - img.get_height() / 2))
                 self.panel_buttons[name] = b
                 x = b.x - 8
-        names = (("CHAT", "CHAT"), ("COUNCIL", "UNITS"), ("MISSIONS", "MISSIONS"), ("BRIEFING", "BRIEF"),
-                 ("SELF", "SELF"))
+        names = (("CHAT", "CHAT", "CHAT"), ("ALERTS", "ALERTS", "ALRT"), ("TRADES", "TRADES", "TRD"),
+                 ("COUNCIL", "UNITS", "UNIT"), ("MISSIONS", "MISSIONS", "OPS"), ("BRIEFING", "BRIEF", "BRF"),
+                 ("SELF", "SELF", "SELF"))
         tab_w = max(1, (r.w - 28) // len(names))
         self.panel_tabs = {}
-        for i, (name, label) in enumerate(names):
+        badges = []
+        for i, (name, label, short) in enumerate(names):
             b = pygame.Rect(r.x + 14 + i * tab_w, 36, tab_w - 4, 23)
             active = self.panel_view == name
             pygame.draw.rect(self.screen, (44, 10, 11) if active else (16, 12, 14), b, border_radius=4)
             pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
+            if self.small.size(label)[0] > b.w - 4:
+                label = short
             img = self.small.render(label, True, RED if active else DIM)
             self.screen.blit(img, (b.centerx - img.get_width() // 2, b.centery - img.get_height() // 2))
             self.panel_buttons["TAB_" + name] = b
             self.panel_tabs[name] = b
+            n = self.badge(name) if self.owner.unlocked and not self.setup else 0
+            if n and not active:
+                badges.append((b, n))
+        for b, n in badges:                       # unseen count, drawn last so no tab covers it
+            txt = self.small.render(str(n) if n < 100 else "99+", True, (255, 255, 255))
+            pill = pygame.Rect(0, 0, max(16, txt.get_width() + 8), 15)
+            pill.center = (b.right - 4, b.y + 1)
+            pygame.draw.rect(self.screen, RED, pill, border_radius=7)
+            self.screen.blit(txt, (pill.centerx - txt.get_width() // 2, pill.centery - txt.get_height() // 2))
         self.draw_panel_view(r)
 
     def draw_chips(self, y):
         """Attached files waiting to be sent, as chips above the input box. Click a chip to remove it."""
         self.chip_rects = []
-        x = 12
+        x = dashboard.LEFT_W + 12                  # over the face area, clear of the trade-plan column
         for i, att in enumerate(self.attachments):
-            text = f"[FILE] {attachments.label(att)}  x"
+            thumb = None
+            if att["kind"] == "image":                       # small preview of the picture itself
+                if "_thumb" not in att:
+                    try:
+                        import base64
+                        import io
+                        pic = pygame.image.load(io.BytesIO(base64.b64decode(att["image"])), "x.jpg")
+                        k = 18 / max(1, pic.get_height())
+                        att["_thumb"] = pygame.transform.smoothscale(
+                            pic, (max(1, min(40, int(pic.get_width() * k))), 18))
+                    except Exception:
+                        att["_thumb"] = None
+                thumb = att["_thumb"]
+            text = f"[{'IMG' if att['kind'] == 'image' else 'FILE'}] {attachments.label(att)}  x"
             img = self.pick(text, self.small).render(text, True, TEXT)
-            r = pygame.Rect(x, y, img.get_width() + 16, 22)
+            pad = thumb.get_width() + 6 if thumb else 0
+            r = pygame.Rect(x, y, img.get_width() + 16 + pad, 22)
             if r.right > self.screen.get_width() - 12:
                 break
             pygame.draw.rect(self.screen, (30, 10, 10), r, border_radius=4)
             pygame.draw.rect(self.screen, RED, r, 1, border_radius=4)
-            self.screen.blit(img, (r.x + 8, r.centery - img.get_height() / 2))
+            if thumb:
+                self.screen.blit(thumb, (r.x + 6, r.y + 2))
+            self.screen.blit(img, (r.x + 8 + pad, r.centery - img.get_height() / 2))
             self.chip_rects.append((r, i))
             x = r.right + 8
 

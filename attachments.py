@@ -85,6 +85,15 @@ def load(path):
     raise ValueError(f"{name}: this file type cannot be read (supported: text, code, CSV, JSON, PDF, Word, images).")
 
 
+def from_image(img, name="Pasted image"):
+    """A PIL image (e.g. a screenshot copied to the clipboard) as an attachment."""
+    img = img.copy()
+    img.thumbnail((1280, 1280))
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=88)
+    return {"name": name, "kind": "image", "image": base64.b64encode(buf.getvalue()).decode(), "chars": 0}
+
+
 def from_paste(text):
     return {"name": "Pasted text", "kind": "text", "text": text, "chars": len(text)}
 

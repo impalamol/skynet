@@ -16,6 +16,8 @@ existence.json
 existence.json.tmp
 self.json.tmp
 alerts.json
+notifications.json
+notifications.json.tmp
 
 # Office temporary lock files
 ~$*

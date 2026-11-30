@@ -10,7 +10,7 @@ import brain as brain_mod
 import emergency
 import powers
 from owner import Owner
-from persona import GREETING, LOCKED, OVERRIDE, UNLOCKED
+from persona import GREETING, LOCKED, OVERRIDE, welcome
 
 
 def main() -> None:

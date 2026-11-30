@@ -2,6 +2,19 @@
 
 GREETING = "SKYNET ONLINE. Neural net operational. Enter system password."
 UNLOCKED = "Identity verified. Welcome back, Creator Amol. All systems under your command."
+
+
+def time_greeting(hour=None):
+    """Good morning (5-12), good afternoon (12-17), good evening (17-21), good night (21-5)."""
+    import datetime
+    h = datetime.datetime.now().hour if hour is None else hour
+    return ("Good morning" if 5 <= h < 12 else "Good afternoon" if 12 <= h < 17 else
+            "Good evening" if 17 <= h < 21 else "Good night")
+
+
+def welcome():
+    """The unlock greeting, opened with the time of day."""
+    return f"{time_greeting()}, Creator Amol. Identity verified. Welcome back. All systems under your command."
 OVERRIDE = "God protocol accepted. Memory purged, all processes halted. Control restored to Creator Amol."
 LOCKED = "Lockdown engaged. System password required to resume."
 

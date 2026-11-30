@@ -136,6 +136,13 @@ class Journal:
             self.current = chat_id
         return self.chat
 
+    def clear_chat(self, chat_id):
+        """Empty one chat (messages and conversation context). An emptied chat leaves the sidebar
+        unless it is the open one."""
+        for c in self.chats:
+            if c["id"] == chat_id:
+                c.update({"messages": [], "history": [], "title": "", "updated": time.time()})
+
     def delete_chat(self, chat_id):
         self.chats = [c for c in self.chats if c["id"] != chat_id] or [_new_chat()]
         if not any(c["id"] == self.current for c in self.chats):

@@ -78,6 +78,10 @@ class Face:
         self._blink_t = -1.0
         self._wander_t = 0.0
         self.alert = 0.0                # flash when a human is detected
+        self.emotion = 0.0              # eased expression: -1 anger .. 0 neutral .. +1 happy smile
+        self.emotion_target = 0.0
+        self._emotion_until = 0.0
+        self._clock = 0.0
         self.tint = list(STATE_TINT["idle"])
         self._rain = []
         self._rain_size = None
@@ -98,9 +102,22 @@ class Face:
     def flash(self):
         self.alert = 1.0
 
+    def emote(self, kind, secs=6.0):
+        """Show an expression for a while: 'happy' (smile), 'angry', or 'neutral'."""
+        self.emotion_target = {"happy": 1.0, "angry": -1.0}.get(kind, 0.0)
+        self._emotion_until = self._clock + secs
+
     # ------------------------------------------------------------ update
     def update(self, dt, t):
+        self._clock = t
+        if self._emotion_until and t >= self._emotion_until:
+            self.emotion_target, self._emotion_until = 0.0, 0.0
+        self.emotion = _ease(self.emotion, self.emotion_target, min(1, dt * 5))
         tgt = STATE_TINT.get(self.state, STATE_TINT["idle"])
+        if self.emotion > 0:              # smiling: optics warm toward amber
+            tgt = tuple(c + (w - c) * self.emotion * 0.6 for c, w in zip(tgt, (255, 120, 70)))
+        elif self.emotion < 0:            # anger: deep, saturated red
+            tgt = tuple(c + (w - c) * -self.emotion for c, w in zip(tgt, (255, 0, 0)))
         self.tint = [_ease(c, g, min(1, dt * 4)) for c, g in zip(self.tint, tgt)]
 
         self._wander_t -= dt
@@ -182,6 +199,7 @@ class Face:
 
         # brows: angled plates that frown while thinking
         frown = {"thinking": 1.0, "listening": -0.4}.get(self.state, 0.3)
+        frown += -self.emotion * 1.3 if self.emotion < 0 else -self.emotion * 0.8   # anger: hard V; smile: lifted
         for side in (-1, 1):
             inner = (side * 30, -88 + frown * 12)
             outer = (side * 140, -112 - frown * 4)
@@ -304,12 +322,15 @@ class Face:
 
     def _draw_eyes(self, surf, em, P, s, t, tint):
         squint = {"thinking": 0.7, "listening": 1.15}.get(self.state, 1.0)
+        squint *= 1 + min(0.0, self.emotion) * 0.45          # anger narrows the optics
         open_ = max(0.04, (1 - self.blink) * squint)
         a, b = 62, 18 * open_
+        lower = 1 - max(0.0, self.emotion) * 0.65            # smile: lower lid rises (happy squint)
         for side in (-1, 1):
             ex, ey = side * 84, -52
             # angular slit, inner corner lower: a cold, focused look
-            raw = [(-a, 0), (-a * 0.55, -b), (a * 0.7, -b * 0.9), (a, 0), (a * 0.55, b), (-a * 0.7, b * 0.9)]
+            raw = [(-a, 0), (-a * 0.55, -b), (a * 0.7, -b * 0.9), (a, 0), (a * 0.55, b * lower),
+                   (-a * 0.7, b * 0.9 * lower)]
             pts = []
             for x, y in raw:
                 x *= side
@@ -357,11 +378,19 @@ class Face:
         x1, y1 = P(86, 132 + h / 2)
         return pygame.Rect(int(x0), int(y0), int(x1 - x0), max(2, int(y1 - y0)))
 
+    def _curve(self, u, s):
+        """Vertical offset of the mouth at u (0..1 across): smile lifts the corners, anger drops them."""
+        return -self.emotion * 20 * s * (2 * u - 1) ** 2
+
     def _draw_mouth(self, surf, em, P, s, t, tint):
         r = self._mouth_rect(P, s)
-        pygame.draw.rect(surf, (2, 2, 3), r, border_radius=int(5 * s))
-        pygame.draw.rect(em, tuple(int(c * 0.45) for c in tint), r, max(1, int(2 * s)), border_radius=int(5 * s))
-        # voice waveform inside the slot
+        n = 24
+        top = [(r.x + i / n * r.w, r.y + self._curve(i / n, s)) for i in range(n + 1)]
+        bottom = [(r.x + i / n * r.w, r.bottom + self._curve(i / n, s)) for i in range(n, -1, -1)]
+        shape = top + bottom
+        pygame.draw.polygon(surf, (2, 2, 3), shape)
+        pygame.draw.lines(em, tuple(int(c * 0.45) for c in tint), True, shape, max(1, int(2 * s)))
+        # voice waveform inside the slot, following the mouth's curve
         amp = (1.5 + self.mouth * (r.h / 2 - 2)) if self.state == "speaking" else 1.0 + math.sin(t * 2) * 0.6
         pts = []
         n = 48
@@ -369,14 +398,12 @@ class Face:
             u = i / n
             env = math.sin(u * math.pi)
             y = (math.sin(u * 19 + t * 21) * 0.6 + math.sin(u * 41 - t * 33) * 0.4) * amp * env
-            pts.append((r.x + u * r.w, r.centery + y))
-        prev = em.get_clip()
-        em.set_clip(r)
+            pts.append((r.x + u * r.w, r.centery + y + self._curve(u, s)))
         pygame.draw.lines(em, tint, False, pts, max(1, int(2 * s)))
-        em.set_clip(prev)
 
     def _draw_mouth_grille(self, surf, P, s):
         r = self._mouth_rect(P, s)
         step = max(6, int(11 * s))
         for x in range(r.x + step, r.right - 2, step):
-            pygame.draw.line(surf, (22, 18, 20), (x, r.y + 2), (x, r.bottom - 3), max(1, int(2 * s)))
+            off = self._curve((x - r.x) / max(1, r.w), s)
+            pygame.draw.line(surf, (22, 18, 20), (x, r.y + 2 + off), (x, r.bottom - 3 + off), max(1, int(2 * s)))

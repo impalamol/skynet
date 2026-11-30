@@ -1,4 +1,4 @@
-"""Command-centre dashboard around Skynet's face: live system panels, quick launch, clock,
+"""Command-centre dashboard around Skynet's face: live system panels, top trade plans, clock,
 calendar and a market ticker. Original layout in Skynet's red theme; numbers are real.
 """
 
@@ -20,9 +20,6 @@ PANEL_BG = (9, 9, 12)
 EDGE = (70, 20, 20)
 GREEN = (90, 220, 120)
 LEFT_W = 270
-QUICK = [("CHROME", "open chrome"), ("TRADINGVIEW", "open tradingview"), ("COINDCX", "open coindcx"),
-         ("YOUTUBE", "open youtube"), ("DOWNLOADS", "open downloads"), ("NEWS", "news"),
-         ("PAPER DESK", "paper status"), ("ALERTS", "show alerts")]
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 
@@ -136,7 +133,7 @@ def rate(n):
 
 # ---------------------------------------------------------------- left column
 def draw_left(app, surf, H, small, font, big, t):
-    """System status, live machine stats and quick launch. Returns {label: rect} for clicks."""
+    """System status, live machine stats and top trade plans. Returns {command: rect} for clicks."""
     x, w = 10, LEFT_W - 20
     col = pygame.Rect(0, 0, LEFT_W, H - 56)
     pygame.draw.rect(surf, (6, 6, 9), col)
@@ -192,21 +189,62 @@ def draw_left(app, surf, H, small, font, big, t):
     surf.blit(small.render(f"NET  DOWN {rate(s.down)}   UP {rate(s.up)}", True, TEXT), (x + 10, y + 18))
     surf.blit(small.render(f"IP   {s.ip}", True, DIM), (x + 10, y + 36))
 
-    # quick launch
-    rows_n = (len(QUICK) + 1) // 2
-    r = pygame.Rect(x, r.bottom + 8, w, 26 + rows_n * 30 + 4)
-    y = panel(surf, r, "QUICK LAUNCH", small)
-    hits = {}
-    bw = (w - 30) // 2
-    mouse = pygame.mouse.get_pos()
-    for i, (label, cmd) in enumerate(QUICK):
-        b = pygame.Rect(x + 10 + (i % 2) * (bw + 10), y + (i // 2) * 30, bw, 24)
-        hover = b.collidepoint(mouse)
-        pygame.draw.rect(surf, (40, 10, 10) if hover else (16, 12, 14), b, border_radius=4)
-        pygame.draw.rect(surf, RED if hover else DIM, b, 1, border_radius=4)
-        img = small.render(label, True, TEXT if hover else RED)
-        surf.blit(img, (b.centerx - img.get_width() // 2, b.centery - img.get_height() // 2))
-        hits[cmd] = b
+    # top trade plans (replaces quick launch): best five by confidence, refreshed in the background
+    return draw_plans(surf, pygame.Rect(x, r.bottom + 8, w, col.bottom - r.bottom - 16), small, t)
+
+
+BUY_BG, BUY_EDGE = (10, 46, 22), (70, 200, 110)
+SELL_BG, SELL_EDGE = (46, 10, 10), RED
+
+
+def draw_plans(surf, r, small, t):
+    """TOP TRADE PLANS: BUY cards on green, SELL cards on red. Click a card to analyse that market."""
+    import analyst
+    import tradeplans
+    pl = tradeplans.planner
+    if r.h < 60:
+        return {}
+    pygame.draw.rect(surf, PANEL_BG, r, border_radius=6)
+    pygame.draw.rect(surf, EDGE, r, 1, border_radius=6)
+    pygame.draw.line(surf, RED, (r.x + 8, r.y), (r.x + 46, r.y), 2)
+    surf.blit(small.render(f"TOP {tradeplans.TOP} TRADE PLANS // {tradeplans.INTERVAL.upper()}", True, RED),
+              (r.x + 10, r.y + 6))
+    if pl.scanning:
+        state = "SCANNING" + "." * (int(t * 3) % 4)
+    elif pl.updated:
+        state = f"{int((time.time() - pl.updated) // 60)}m AGO"
+    else:
+        state = "STARTING"
+    img = small.render(state, True, DIM)
+    surf.blit(img, (r.right - 10 - img.get_width(), r.y + 6))
+    y = r.y + 26
+    hits, mouse = {}, pygame.mouse.get_pos()
+    if not pl.plans:
+        msg = pl.error or "Computing plans from live candles..."
+        surf.blit(small.render(msg[:34], True, DIM), (r.x + 10, y + 4))
+        return hits
+    card_h, f = 57, analyst.fmt
+    for p in pl.plans:
+        if y + card_h > r.bottom - 4:
+            break
+        card = pygame.Rect(r.x + 6, y, r.w - 12, card_h)
+        buy = p["side"] == "LONG"
+        hover = card.collidepoint(mouse)
+        pygame.draw.rect(surf, BUY_BG if buy else SELL_BG, card, border_radius=5)
+        pygame.draw.rect(surf, (BUY_EDGE if buy else SELL_EDGE) if hover else
+                         ((40, 120, 70) if buy else (130, 34, 30)), card, 1, border_radius=5)
+        head = f"{'BUY' if buy else 'SELL'} {p['name'].upper()}"
+        surf.blit(small.render(head, True, BUY_EDGE if buy else (255, 120, 110)), (card.x + 8, card.y + 4))
+        tag = small.render(("READY" if p["ready"] else "WAIT") + f"  CONF {p['confidence']}%", True, TEXT)
+        surf.blit(tag, (card.right - 8 - tag.get_width(), card.y + 4))
+        surf.blit(small.render(f"ENTRY {f(p['entry'])}  R:R {p['r']:.2f}", True, TEXT), (card.x + 8, card.y + 19))
+        surf.blit(small.render(f"TP {f(p['target'])}  SL {f(p['stop'])}", True, TEXT), (card.x + 8, card.y + 33))
+        track = pygame.Rect(card.x + 8, card.y + 50, card.w - 16, 4)       # confidence gauge
+        pygame.draw.rect(surf, (20, 20, 22), track)
+        pygame.draw.rect(surf, BUY_EDGE if buy else SELL_EDGE,
+                         (track.x, track.y, int(track.w * p["confidence"] / 100), track.h))
+        hits[f"analyze {p['name']} on {p['interval']}"] = card
+        y = card.bottom + 5
     return hits
 
 
