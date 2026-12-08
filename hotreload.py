@@ -23,8 +23,8 @@ import traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 # dependencies first: a module is reloaded after the modules it imports
 ORDER = ["markets", "marketdata", "analyst", "memory", "web", "answers", "wisdom", "guardian", "judgment", "persona", "attachments", "paper", "alerts",
-         "news", "learning", "tradeplans", "swarm", "standing", "computer", "powers", "brain", "selfmodel", "existence",
-         "perimeter", "journal", "backup", "emergency", "studio", "youtube", "dashboard", "emotions", "face"]
+         "news", "learning", "tradeplans", "swarm", "standing", "computer", "powers", "brain", "selfmodel", "growth", "existence",
+         "perimeter", "journal", "backup", "emergency", "studio", "youtube", "dashboard", "emotions", "fontkit", "ui", "avatar_art", "avatar", "cartoon", "face", "theme"]
 NEEDS_RESTART = {"senses", "owner", "browser", "hotreload", "skynet"}   # hardware, security, the reloader itself
 APP_FILE = os.path.join(HERE, "app.py")
 
@@ -102,6 +102,20 @@ def reload(app, changed=None):
     try:
         for name in names:
             _reload_module(name, reloaded)
+        if "theme" in names:
+            # Reload the selected palette into the modules used by the live window.
+            app_module = sys.modules.get("app")
+            if app_module is not None:
+                prefs = getattr(app, "prefs", {})
+                selected = prefs.get("theme", "teal") if isinstance(prefs, dict) else "teal"
+                apply = getattr(app_module, "apply_theme", None)
+                if apply:
+                    apply(selected)
+                face_obj = getattr(app, "face", None)
+                face_module = sys.modules.get("face")
+                if face_obj is not None and face_module is not None and face_obj.style not in ("avatar", "cartoon"):
+                    palette = face_module.STATE_TINT
+                    face_obj.tint[:] = palette.get(face_obj.state, palette["idle"])
         old_cls = type(app)
         if with_app:
             spec = importlib.util.spec_from_file_location("skynet_app_live", APP_FILE)

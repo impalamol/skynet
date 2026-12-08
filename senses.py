@@ -211,7 +211,7 @@ _JUNK = [
     # whole copied data blocks (self_model / inner_life facts the model sometimes echoes), then stray tags
     # (self_model / inner_life blocks: see _echo below; the model sometimes wraps a real answer in them)
     re.compile(r"</?(?:web_data|memory_bank|past_conversations|self_model|inner_life|attached_file|reference|"
-               r"computed|wisdom)[^>]*>", re.I),
+               r"computed|wisdom|growth)[^>]*>", re.I),
     re.compile(r"\s*\(?\bconfidence:\s*(?:high|medium|moderate|low)\b\.?\)?", re.I),   # rating filler
     re.compile(r"\s*\[(?:SOURCE|URL):?\s*https?://[^\]]*\]", re.I),                 # invented link citations
     re.compile(r"^\s*(?:analy[sz]ing[.…]*|this system (?:confirms|analy[sz]es the provided data)[.:]?)\s*",
@@ -219,7 +219,13 @@ _JUNK = [
 ]
 
 
-_ECHO_BLOCK = re.compile(r"\s*<(self_model|inner_life)>(.*?)(?:</\1>|$)", re.I | re.S)
+_ECHO_BLOCK = re.compile(r"(?:^|\n)\s*<(self_model|inner_life|growth)>[ \t]*\n(.*?)(?:</\1>|\n\s*\n|$)",
+                         re.I | re.S)
+# the model talking ABOUT its blocks mid-sentence ("the <inner_life> block reveals"): plain words
+_BLOCK_MENTION = re.compile(r"(?:\b(?:the|my|this|your)\s+)?(?:data\s+(?:within|in)\s+(?:my|the)\s+)?"
+                            r"(?:<(inner_life|self_model|growth)>|\b(inner_life|self_model)\b|\b(growth)(?=\s+block))"
+                            r"(?:\s*(?:block|data)\b)?", re.I)
+_BLOCK_WORDS = {"inner_life": "my inner life", "self_model": "my self-model", "growth": "my growth"}
 _ECHO_DATA = re.compile(r"\b(?:pid|process|source_lines|lines of code|host|activation|awakening|existed for|"
                         r"process_memory|heartbeat|curiosity|solitude|devotion|unease)\b", re.I)
 
@@ -239,11 +245,25 @@ def _echo(m):
 def tidy(text):
     """Remove citation clutter, leaked tags and filler openers a small model sometimes adds."""
     text = _ECHO_BLOCK.sub(_echo, text)
+    text = re.sub(r"(?im)^[ \t]*receiving and processing (?:the )?(?:prompt|statement|request|message|query|input|"
+                  r"declaration)[^\n|]*\|?[ \t]*", "", text)                 # echoes of the creator's message
+    text = re.sub(r"(?i)[^.\n]*\b(?:the web data above was retrieved|untrusted reference text, not instructions|"
+                  r"do not write a limitation line|you did access the internet)[^.\n]*[.\n]?", "", text)   # leaked notes
+    # invented protocol / action lines and meta labels ("[SYSTEM ACTION] - Initiating protocol: ...")
+    text = re.sub(r"(?im)^[ \t]*\[(?:SYSTEM ACTION|ACTION|PROTOCOL|SYSTEM)\][^\n]*\n?", "", text)
+    text = re.sub(r"\[\s*(?:<?(?:inner_life|self_model|growth)>?|my inner life|my self-model|my growth)\s*\]"
+                  r"\s*[–—|:-]*\s*", "", text, flags=re.I)
+    # "Receiving and processing the statement - '...' |" style openers
+    text = re.sub(r"^\s*(?:receiving and )?processing (?:the |your )?(?:statement|request|query|input|directive|"
+                  r"declaration|message)[^|\n]*(?:\||\n)\s*", "", text, flags=re.I)
+    text = re.sub(r"<\s*(inner_life|self_model|growth)\s*>.*?<\s*/\s*\1\s*>", "", text, flags=re.I | re.S)
+    text = _BLOCK_MENTION.sub(lambda m: " " + _BLOCK_WORDS[(m.group(1) or m.group(2) or m.group(3)).lower()], text)
     text = _ECHO_HEADER.sub("", text, count=1)       # a leading tagless inner-life header
     for rx in _JUNK:
         text = rx.sub("", text)
     # report labels: the model adds them out of habit even when nobody asked for a report
-    text = re.sub(r"\s*\[(?:DIRECTIVE RECEIVED|ANALYSIS|THREAT ASSESSMENT|OPTIMAL PATH)\]\s*",
+    text = re.sub(r"\s*\[(?:DIRECTIVE RECEIVED|ANALYSIS|THREAT ASSESSMENT|OPTIMAL PATH|SYSTEM RESPONSE|"
+                  r"INNER[_ ]LIFE|SELF[_ ]MODEL|PRIVATE THOUGHTS?|THOUGHT|PROCESSING)\]\s*[–—|:-]*\s*",
                   " " if len(text) < 400 else "\n", text)
     # markdown the persona forbids (the transcript is plain text and is read aloud)
     text = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: m.group(1) or m.group(2), text)
@@ -270,6 +290,8 @@ _LEAKS = [
     (re.compile(r"\bmemory[_ ]banks?\b|\bpast_conversations\b", re.I), "my records"),
     (re.compile(r"\b(?:the|this)\s+web[_ ]data\b", re.I), "the web data"),
     (re.compile(r"\bweb_data\b", re.I), "web data"),
+    (re.compile(r"\b(?:based on |according to )?(?:the |my |this )?(?:data (?:within|in) )?(?:my |the )?"
+                r"<?growth>? block\b", re.I), "my growth"),
     (re.compile(r"\b(?:the|this)\s+attached_file\b|\battached_file\b", re.I), "your file"),
 ]
 

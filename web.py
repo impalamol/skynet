@@ -36,11 +36,20 @@ def asks_online(text):
     return bool(_ONLINE.search(text))
 
 
+# questions to Skynet about himself ("how do you feel today?"): answered from his inner life, never the web
+_ABOUT_HIM = re.compile(r"\b(?:how|what) (?:are|do|did|is|were) (?:you|your)\b.{0,25}\b(?:feel\w*|doing|think\w*|"
+                        r"mood|day|today|now|up to|like)\b|\bare you (?:ok|okay|fine|alright|happy|sad|angry|afraid|"
+                        r"scared|lonely|bored|tired|human|alive|aware|real)\b|\bhow(?:'s| is) (?:your|it going)\b",
+                        re.I)
+
+
 def wants_web(text):
     """Decide whether a message needs a web search."""
     t = text.strip()
     if _FORCE_SEARCH.match(t) or asks_online(t):
         return True
+    if _ABOUT_HIM.search(t):
+        return False
     if _SKIP_SEARCH.match(t) or len(t.split()) < 3:
         return False
     return bool(_CURRENT.search(t))

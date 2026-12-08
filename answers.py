@@ -194,7 +194,18 @@ def now_block():
 
 
 # ---------------------------------------------------------------- facts
+# "tell me about X", "do you know about X": the "me"/"you" is the asking, not the topic
+_ASK_ABOUT = re.compile(r"^\s*(?:skynet[\s,]*)?(?:please\s+)?(?:(?:can|could|will|would) you\s+)?"
+                        r"(?:tell me (?:all |everything |more )?about|tell me what|do you know (?:anything )?about|"
+                        r"what do you know about|have you heard (?:of|about)|give me (?:info|information|details) "
+                        r"(?:on|about)|explain|describe)\b", re.I)
+
+
 def is_factual(text):
+    """A question about the world (a person, place, text, event, thing) that should be looked up."""
+    if _ASK_ABOUT.search(text):
+        topic = _ASK_ABOUT.sub("", text, count=1)
+        return bool(topic.strip(" ?.!")) and not NOT_FACT.search(topic)
     return bool(FACT_Q.search(text)) and not NOT_FACT.search(text)
 
 
@@ -210,6 +221,7 @@ def worth_searching(text):
 
 
 def _query(text):
+    text = _ASK_ABOUT.sub("", text, count=1) or text
     q = re.sub(r"^\s*(?:skynet[\s,]*)?(?:please\s+)?(?:tell me about|history of|define|meaning of|"
                r"who|whom|whose|when|where|which|what|how (?:many|much|tall|old|far|long|big|high|deep|large)|"
                r"in which|in what year)\b", "", text, flags=re.I)
@@ -249,7 +261,9 @@ def wikipedia(text, n=2):
         if len(extract) < 80:
             continue
         overlap = len(words & set(re.findall(r"\w+", (title + " " + extract[:600]).lower())))
-        if overlap < max(1, min(2, len(words) // 2)):
+        # a short name ("Bhavishya Malika") must match every word, or "Maalika" passes for it
+        need = len(words) if len(words) <= 3 else max(2, int(len(words) * 0.6 + 0.5))
+        if overlap < max(1, need):
             continue                                    # unrelated article
         out.append((title, extract[:2500], f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(title)}"))
     return out

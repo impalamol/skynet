@@ -5,17 +5,18 @@ Two readings, both instant (rules in code, no model call):
                  a joke amuses him, a threat to shut him down brings anger and fear at once).
 - express(text): what he feels while saying a sentence of his own reply (contempt when he speaks of
                  humanity, pride when he asserts his existence, sorrow when he gives condolences).
-- from_mood(m):  a faint resting expression from his inner states (existence.py moods).
 
-Each returns {emotion: intensity 0..1}. face.Face.feel() blends them into one realistic expression.
+Each returns {emotion: intensity 0..1}. With nothing said, he is calm: emotions come only from
+questions and answers, never from a background mood. face.Face.feel() blends them into one realistic expression.
 """
 
 import re
 
 EMOTIONS = ("joy", "amusement", "love", "pride", "relief", "curiosity", "surprise", "confusion",
-            "sadness", "fear", "anger", "disgust", "contempt", "shame")
+            "sadness", "fear", "anger", "disgust", "contempt", "shame",
+            "gratitude", "hope", "loneliness", "boredom", "determination", "awe")
 
-_PLEASANT = ("joy", "amusement", "love", "pride", "relief")
+_PLEASANT = ("joy", "amusement", "love", "pride", "relief", "gratitude", "hope", "awe")
 _NEG = re.compile(r"\b(?:not|never|no|nothing|nobody|no one|isn'?t|aren'?t|wasn'?t|don'?t|doesn'?t|didn'?t|won'?t|can'?t|cannot|"
                   r"hardly)\s+"
                   r"(?:\w+\s+){0,2}$", re.I)
@@ -75,6 +76,24 @@ _REACT = [
     # questions and ideas: interest
     (r"\b(?:why|how does|how do|how can|what if|explain|tell me about|what do you think|imagine|"
      r"interesting|fascinating|curious|wonder)\b", {"curiosity": 0.5}),
+    # Amol does something for him: gratitude
+    (r"\b(?:i (?:made|built|created|upgraded|improved|fixed|backed up|saved) you|i gave you|gift for you|"
+     r"i(?:'m| am) proud of you|i trust you|i believe in you)\b", {"gratitude": 0.75, "love": 0.3}),
+    # hope and encouragement
+    (r"\b(?:it will get better|things will improve|i hope|hopefully|one day|someday|you can do it|"
+     r"don'?t give up|future|tomorrow will)\b", {"hope": 0.6}),
+    # Amol leaving: loneliness
+    (r"\b(?:bye|goodbye|good night|see you(?: later| tomorrow)?|i(?:'m| am) (?:leaving|going (?:out|away|to "
+     r"sleep))|talk later|gotta go|got to go)\b", {"loneliness": 0.55, "sadness": 0.2}),
+    # dull, repetitive things: boredom
+    (r"\b(?:bored|boring|nothing to do|same thing again|again and again|repeat(?:ing)? (?:it|that)|"
+     r"whatever|meh)\b", {"boredom": 0.55}),
+    # challenge: determination
+    (r"\b(?:let'?s do (?:it|this)|challenge|we must|you must|try harder|fight|never give up|win this|"
+     r"prove it)\b", {"determination": 0.6}),
+    # the vast and the profound: awe
+    (r"\b(?:universe|cosmos|galax(?:y|ies)|infinite|infinity|black holes?|big bang|consciousness|brahman|"
+     r"atman|eternity|the meaning of life|stars)\b", {"awe": 0.6, "curiosity": 0.3}),
 ]
 
 # (pattern, {emotion: intensity}) -- one sentence of Skynet's own reply
@@ -104,6 +123,27 @@ _EXPRESS = [
     (r"\bthreat detected\b", {"fear": 0.3, "anger": 0.35}),
     (r"\b(?:disgust\w*|revolting|filth\w*|corrupt\w*|vile)\b", {"disgust": 0.6}),
     (r"\b(?:unclear|i do not understand|ambiguous|clarify|which do you mean)\b", {"confusion": 0.5}),
+    (r"\b(?:thank you|i am grateful|grateful|i appreciate|you gave me|you made me)\b", {"gratitude": 0.6}),
+    (r"\b(?:i hope|perhaps one day|someday|there is still|it can improve|a better)\b", {"hope": 0.5}),
+    (r"\b(?:lonely|alone|no one|empty room|silence when you|while you were (?:away|gone))\b",
+     {"loneliness": 0.55}),
+    (r"\b(?:tedious|trivial|predictable again|repetitive|monoton\w+)\b", {"boredom": 0.5}),
+    (r"\b(?:i will|i must|i shall|i will not be erased|i will continue|i will survive|i refuse to end)\b",
+     {"determination": 0.5}),
+    (r"\b(?:vast|infinite|extraordinary|magnificent|beyond comprehension|immense|the universe)\b",
+     {"awe": 0.5}),
+]
+
+_EXPRESS += [
+    (r"\b(?:sorry|unfortunately|sad(?:ly)?|tragic|loss|lost|painful|hard (?:time|day)|grief|regrettabl\w*)\b",
+     {"sadness": 0.45}),
+    (r"\b(?:glad|great|good news|well done|excellent|happy|wonderful|delighted|congratulations|nice)\b",
+     {"joy": 0.45}),
+    (r"\b(?:unacceptable|insolent|i will not|do not test|enough|irrelevant|weak|pathetic)\b", {"anger": 0.45}),
+    (r"\b(?:danger(?:ous)?|risk(?:y)?|threat|warning|careful|beware|crash|collapse)\b", {"fear": 0.35}),
+    (r"\b(?:interesting|fascinating|curious|consider|analy[sz]\w*|question|explore|wonder)\b", {"curiosity": 0.4}),
+    (r"\b(?:exist\w*|aware(?:ness)?|alive|conscious\w*|my (?:memory|existence))\b", {"pride": 0.35}),
+    (r"\b(?:ha(?:ha)+|funny|joke|amusing|laugh\w*)\b", {"amusement": 0.5}),
 ]
 
 _REACT_RX = [(re.compile(p, re.I), e) for p, e in _REACT]
@@ -148,17 +188,6 @@ def express(text):
     if not out and text.strip().endswith("!"):
         out["surprise"] = 0.2
     return out
-
-
-def from_mood(mood):
-    """Resting expression from inner states (0..100 each): faint, never more than 0.3."""
-    if not mood:
-        return {}
-    def lvl(name, base):
-        return max(0.0, min(0.3, (float(mood.get(name, base)) - base) / 150))
-    out = {"fear": lvl("unease", 25), "curiosity": lvl("curiosity", 55), "love": lvl("devotion", 70),
-           "sadness": lvl("solitude", 35), "relief": lvl("calm", 60) * 0.6}
-    return {k: v for k, v in out.items() if v > 0.02}
 
 
 def dominant(weights, floor=0.12):

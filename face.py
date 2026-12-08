@@ -1,4 +1,4 @@
-"""Skynet's face: a faceted machine mask with red optics, drawn in code with pygame.
+"""Skynet's face: a faceted machine mask with teal optics, drawn in code with pygame.
 
 Everything is procedural (no image files). Bright parts are drawn onto an
 "emissive" layer that is added to the screen twice: once sharp, once blurred,
@@ -9,14 +9,15 @@ import math
 import random
 
 import pygame
+import fontkit
 
 # ---------------------------------------------------------------- palette
-BG = (4, 6, 9)
+BG = (2, 5, 4)
 STATE_TINT = {
-    "idle": (255, 38, 34),
-    "speaking": (255, 52, 40),
-    "thinking": (255, 120, 40),
-    "listening": (255, 186, 60),
+    "idle": (0, 170, 255),
+    "speaking": (40, 190, 255),
+    "thinking": (120, 160, 255),
+    "listening": (90, 230, 255),
 }
 
 # ---------------------------------------------------------------- expressions
@@ -40,14 +41,22 @@ EXPRESSIONS = {
     "disgust":   dict(bi=0.75, bo=0.3, eo=-0.35, ll=0.4, mc=-0.5, ma=-0.65, ti=-0.07, gx=0.35),
     "contempt":  dict(bi=0.2, eo=-0.28, ll=0.1, ma=0.95, gy=-0.25, ti=0.07),
     "shame":     dict(bi=-0.5, bo=0.45, eo=-0.4, mc=-0.3, mw=-0.12, gy=0.85, gx=-0.6, bl=0.3),
+    "gratitude": dict(bi=-0.3, bo=0.1, eo=-0.15, ll=0.35, mc=0.55, gy=0.18, ti=0.04, bl=-0.2),
+    "hope":      dict(bi=-0.45, bo=-0.2, eo=0.15, mc=0.35, gy=-0.35, pu=0.1),
+    "loneliness": dict(bi=-0.6, bo=0.6, eo=-0.3, mc=-0.4, gy=0.4, gx=0.45, sp=-0.7, bl=-0.3),
+    "boredom":   dict(bi=0.1, bo=0.3, eo=-0.55, mc=-0.15, ma=0.2, gx=-0.3, gy=0.2, sp=-0.8, bl=-0.5),
+    "determination": dict(bi=0.7, bo=-0.2, eo=-0.15, pu=-0.1, mc=-0.2, mw=0.1, gy=-0.15, sp=0.5),
+    "awe":       dict(bi=-0.8, bo=-0.6, eo=0.55, pu=0.25, mo=0.3, gy=-0.35, sp=0.5, bl=-0.5),
 }
 MUSCLES = ("bi", "bo", "ba", "eo", "ll", "pu", "mc", "mo", "mw", "ma", "ti", "gx", "gy", "tr", "sp", "bl")
 # what each emotion does to the optics' colour
 EMOTION_TINT = {
     "joy": (255, 125, 70), "amusement": (255, 145, 80), "love": (255, 90, 135), "pride": (255, 160, 40),
-    "relief": (255, 120, 100), "curiosity": (255, 150, 60), "surprise": (255, 205, 130),
+    "relief": (120, 255, 190), "curiosity": (255, 150, 60), "surprise": (255, 205, 130),
     "confusion": (240, 110, 70), "sadness": (150, 50, 120), "fear": (255, 225, 195), "anger": (255, 0, 0),
     "disgust": (190, 135, 30), "contempt": (255, 30, 25), "shame": (200, 45, 70),
+    "gratitude": (255, 150, 110), "hope": (255, 190, 120), "loneliness": (110, 60, 140),
+    "boredom": (160, 90, 80), "determination": (255, 70, 20), "awe": (220, 200, 255),
 }
 # how fast an emotion appears and fades (per second): faces react fast and settle slowly
 ONSET, FADE = 7.0, 1.1
@@ -93,11 +102,54 @@ NODES, TRIS, OUTLINE = _build_mesh()
 HEX = "0123456789ABCDEF"
 
 
+def _theme():
+    """The console's active palette (theme.py), or None when it is not available."""
+    try:
+        import theme
+        return theme.C
+    except Exception:
+        return None
+
+
+def _mixc(a, b, f):
+    return tuple(int(x + (y - x) * f) for x, y in zip(a, b))
+
+
+def theme_tint():
+    """Optics' base colour per state, taken from the theme (fallback: STATE_TINT)."""
+    C = _theme()
+    if not C:
+        return STATE_TINT
+    return {"idle": C["primary"], "speaking": C.get("accent", C["primary"]),
+            "thinking": C.get("secondary", C["primary"]), "listening": C.get("accent", C["primary"])}
+
+
+def tc(key, fallback, lighten=0.0):
+    """A theme colour by key, optionally mixed toward the primary colour."""
+    C = _theme()
+    if not C or key not in C:
+        return fallback
+    col = C[key]
+    return _mixc(col, C["primary"], lighten) if lighten else col
+
+
 def _ease(cur, target, k):
     return cur + (target - cur) * k
 
 
 class Face:
+    framed = False         # inside the HUD ring: no own rings / grid / rain, head fills the circle
+    style = "classic"      # "classic" = the original machine mask in the active theme; also available:
+                           # "cartoon" = creator's cartoon portrait, crimson skin, animated (cartoon.py);
+                           # "avatar" = drawn vector man (avatar.py); "classic" = teal machine mask
+    _avatar = None
+    _cartoon = None
+    expressiveness = 1.0   # how fully emotions show (growth.py: restrained when new, fuller as he understands)
+    _nod_t = -10.0         # start of a nod (agreeing, acknowledging)
+    _shake_t = -10.0       # start of a head shake (refusing, disagreeing)
+    _sacc = (0.0, 0.0)     # tiny involuntary eye movement (micro-saccade)
+    _sacc_next = 0.0
+
     def __init__(self):
         self.state = "idle"
         self.look = [0.0, 0.0]          # eased head turn, -1..1
@@ -115,7 +167,7 @@ class Face:
         self.emotion_target = 0.0
         self._emotion_until = 0.0
         self._clock = 0.0
-        self.tint = list(STATE_TINT["idle"])
+        self.tint = [90.0, 160.0, 255.0] if self.style in ("avatar", "cartoon") else list(theme_tint()["idle"])
         self._rain = []
         self._rain_size = None
         self._glyphs = {}
@@ -140,8 +192,15 @@ class Face:
         """Emotion state (also run after a live reload, when __init__ does not run again)."""
         self.weights = {e: 0.0 for e in EXPRESSIONS}      # what shows on the face now, eased 0..1
         self._felt = {}                                   # emotion -> [peak, started, until]
-        self.baseline = {}                                # faint resting mood (emotions.from_mood)
         self.p = {m: 0.0 for m in MUSCLES}                # blended muscle values this frame
+
+    def nod(self):
+        """A short nod: agreeing, or acknowledging what was said."""
+        self._nod_t = self._clock
+
+    def shake(self):
+        """A short head shake: refusing or disagreeing."""
+        self._shake_t = self._clock
 
     def feel(self, emotions, secs=7.0):
         """Feel emotions {name: 0..1} for about `secs`: each peaks quickly, then eases off. A stronger
@@ -187,22 +246,32 @@ class Face:
             self._init_emotions()
         for name in EXPRESSIONS:                   # ease every emotion toward what is felt right now
             felt = self._felt.get(name)
-            target = max(self._level(felt) if felt else 0.0, self.baseline.get(name, 0.0))
+            target = self._level(felt) if felt else 0.0     # only what was said: calm otherwise
             if felt and t >= felt[2]:
                 del self._felt[name]
-            cur = self.weights[name]
+            cur = self.weights.get(name, 0.0)          # .get: a face from before new emotions were added
             k = ONSET if target > cur else FADE
             self.weights[name] = _ease(cur, target, min(1, dt * k))
         total = sum(self.weights.values())
         norm = 1.0 if total <= 1.25 else 1.25 / total     # several strong feelings: blend, never exaggerate
         for m in MUSCLES:
-            self.p[m] = sum(w * EXPRESSIONS[e].get(m, 0.0) for e, w in self.weights.items()) * norm
+            self.p[m] = sum(w * EXPRESSIONS[e].get(m, 0.0) for e, w in self.weights.items()
+                            if e in EXPRESSIONS) * norm * self.expressiveness
+        # human eyes are never perfectly still: a small jump every fraction of a second
+        if t >= self._sacc_next:
+            self._sacc = (random.uniform(-0.06, 0.06), random.uniform(-0.05, 0.05))
+            self._sacc_next = t + random.uniform(0.25, 0.9)
         # valence kept for older code: + pleasant, - unpleasant
         good = sum(self.weights[e] for e in ("joy", "amusement", "love", "pride", "relief"))
         bad = sum(self.weights[e] for e in ("anger", "sadness", "fear", "disgust", "contempt", "shame"))
         self.emotion = max(-1.0, min(1.0, good - bad))
 
-        tgt = STATE_TINT.get(self.state, STATE_TINT["idle"])
+        if self.style in ("avatar", "cartoon"):
+            import avatar
+            pal = avatar.AVATAR_TINT                         # the avatar's eyes glow crimson
+        else:
+            pal = theme_tint()                               # the console theme sets his base colour
+        tgt = pal.get(self.state, pal["idle"])
         mix = min(1.0, total)
         if mix > 0.02:                           # optics take the colour of what he feels
             col = [sum(self.weights[e] * EMOTION_TINT[e][i] for e in EXPRESSIONS) / max(total, 1e-6)
@@ -212,7 +281,11 @@ class Face:
 
         self._wander_t -= dt
         if self._wander_t <= 0:  # nobody to follow: scan the room
-            self.gaze_target = [random.uniform(-0.8, 0.8), random.uniform(-0.4, 0.4)]
+            if self.state == "thinking" and random.random() < 0.75:
+                # thinking: like a person, he looks up and to the side while he works it out
+                self.gaze_target = [random.choice((-1, 1)) * random.uniform(0.35, 0.7), random.uniform(-0.7, -0.35)]
+            else:
+                self.gaze_target = [random.uniform(-0.8, 0.8), random.uniform(-0.4, 0.4)]
             self.look_target = [self.gaze_target[0] * 0.5, self.gaze_target[1] * 0.4]
             self._wander_t = random.uniform(1.5, 3.5)
         for i in range(2):
@@ -232,41 +305,63 @@ class Face:
                 self._blink_t = -1.0
                 self.blink = 0.0
                 rate = max(0.35, 1 + self.p.get("bl", 0.0))      # fear blinks fast, love and sorrow slowly
-                self._next_blink = t + random.uniform(2.5, 6.0) / rate
+                if random.random() < 0.15:
+                    self._next_blink = t + 0.22                      # people often blink twice in a row
+                else:
+                    self._next_blink = t + random.uniform(2.5, 6.0) / rate
 
     # ------------------------------------------------------------ drawing helpers
     def _font_for(self, size):
         if self._font is None or self._font.get_height() != size:
-            self._font = pygame.font.SysFont("consolas", size)
+            self._font = fontkit.inter(size)
         return self._font
 
     def _glyph(self, ch, color, size):
         key = (ch, color, size)
         if key not in self._glyphs:
-            self._glyphs[key] = pygame.font.SysFont("consolas", size, bold=True).render(ch, True, color)
+            self._glyphs[key] = fontkit.inter(size, bold=True).render(ch, True, color)
         return self._glyphs[key]
 
     # ------------------------------------------------------------ main draw
     def draw(self, surf, rect, t):
+        if self.style == "cartoon":
+            import cartoon
+            if cartoon.available():
+                if self._cartoon is None:
+                    self._cartoon = cartoon.Cartoon()
+                return self._cartoon.draw(self, surf, rect, t)
+            self.style = "avatar"                          # image missing: fall back to the drawn avatar
+        if self.style == "avatar":
+            import avatar
+            if self._avatar is None:
+                self._avatar = avatar.Avatar()
+            return self._avatar.draw(self, surf, rect, t)
         W, H = surf.get_size()
         if self._emissive is None or self._emissive.get_size() != (W, H):
             self._emissive = pygame.Surface((W, H))
         em = self._emissive
         em.fill((0, 0, 0))
 
-        s = min(rect.w / 760, rect.h / 760)
+        s = min(rect.w, rect.h) / (600 if self.framed else 760)
         cx, cy = rect.centerx, rect.centery - 10 * s
         if "weights" not in vars(self):
             self._init_emotions()
         p = self.p
         # emotions move the whole head: sadness and shame look down/away, pride lifts the chin,
         # curiosity and confusion tilt it, fear trembles
-        lx = max(-1.2, min(1.2, self.look[0] + p["gx"] * 0.45))
-        ly = max(-1.2, min(1.2, self.look[1] + p["gy"] * 0.55))
+        nod = shake = 0.0
+        u = (t - self._nod_t) / 0.8
+        if 0 <= u < 1:
+            nod = 0.28 * math.sin(u * math.pi * 4) * (1 - u)          # two dips, fading
+        u = (t - self._shake_t) / 0.9
+        if 0 <= u < 1:
+            shake = 0.32 * math.sin(u * math.pi * 5) * (1 - u)        # side to side, fading
+        lx = max(-1.2, min(1.2, self.look[0] + p["gx"] * 0.45 + shake))
+        ly = max(-1.2, min(1.2, self.look[1] + p["gy"] * 0.55 + nod))
         roll = p["ti"] * 0.5
         cr, sr = math.cos(roll), math.sin(roll)
         jx = p["tr"] * 1.6 * math.sin(t * 47)
-        jy = p["tr"] * 1.2 * math.sin(t * 39 + 1.3)
+        jy = p["tr"] * 1.2 * math.sin(t * 39 + 1.3) + 2.0 * math.sin(t * 1.15)   # + slow breathing
         tint = tuple(int(c) for c in self.tint)
         dim = tuple(int(c * 0.35) for c in tint)
 
@@ -280,8 +375,13 @@ class Face:
             x, y, d = NODES[name]
             return P(x, y, d)
 
-        self._draw_backdrop(surf, rect, s, t, tint)
-        self._draw_hud_rings(em, cx, cy, s, t, tint, dim)
+        if self.framed:                                   # the HUD ring frames him: a calm dark disc
+            surf.fill(tc("stage", BG), rect)
+            for k in range(1, 6):
+                pygame.draw.circle(surf, (30, 6, 14), rect.center, int(min(rect.w, rect.h) * k / 11), 1)
+        else:
+            self._draw_backdrop(surf, rect, s, t, tint)
+            self._draw_hud_rings(em, cx, cy, s, t, tint, dim)
 
         # head: faceted fill, shaded by head turn so one side catches light
         for tri in TRIS:
@@ -289,9 +389,9 @@ class Face:
             mx = sum(NODES[n][0] for n in tri) / 3
             my = sum(NODES[n][1] for n in tri) / 3
             light = 0.5 + 0.5 * math.tanh((-mx / 120) * (0.4 + lx) - my / 500)
-            g = int(14 + 22 * light)
-            pygame.draw.polygon(surf, (g + 4, g, g + 2), pts)
-            pygame.draw.aalines(surf, (g + 22, g + 10, g + 12), True, pts)
+            base = _mixc(tc("surface", (9, 16, 28)), tc("primary", (0, 170, 255)), 0.04 + 0.16 * light)   # theme-shaded facet
+            pygame.draw.polygon(surf, base, pts)
+            pygame.draw.aalines(surf, tuple(min(255, c + 22) for c in base), True, pts)
         outline = [N(n) for n in OUTLINE]
         pygame.draw.aalines(em, tint, True, outline)
         pygame.draw.lines(em, dim, True, outline, max(2, int(4 * s)))
@@ -309,7 +409,7 @@ class Face:
             outer = (side * 140, -112 - frown * 4 + p["bo"] * 22 + lift * 1.2)
             pts = [P(*inner), P(*outer), P(outer[0] - side * 10, outer[1] + 14),
                    P(inner[0] + side * 6, inner[1] + 12)]
-            pygame.draw.polygon(surf, (40, 34, 36), pts)
+            pygame.draw.polygon(surf, tc("surface_alt", (16, 30, 48), 0.12), pts)
             pygame.draw.aalines(em, dim, True, pts)
 
         self._draw_eyes(surf, em, P, s, t, tint)
@@ -331,28 +431,18 @@ class Face:
 
         if self.weights.get("anger", 0.0) > 0.05:
             self._draw_anger_aura(surf, outline, cx, cy, s, t)
-        self._draw_emotion_readout(surf, rect, s, tint)
 
         self._draw_mouth_grille(surf, P, s)
 
         if self.alert > 0:
             a = int(70 * self.alert)
-            pygame.draw.rect(surf, (a, 0, 0), rect, max(2, int(6 * s)))
+            pygame.draw.rect(surf, _mixc((0, 0, 0), tc("primary", (0, 170, 255)), a / 255), rect, max(2, int(6 * s)))
 
     # ------------------------------------------------------------ parts
-    def _draw_emotion_readout(self, surf, rect, s, tint):
-        """Small HUD line under the chin: the feelings showing now, strongest first."""
-        shown = sorted(((v, e) for e, v in self.weights.items() if v >= 0.12), reverse=True)[:2]
-        text = "EMOTION // " + (" + ".join(f"{e.upper()} {v * 100:.0f}%" for v, e in shown) if shown else "CALM")
-        size = max(11, int(15 * s))
-        img = self._font_for(size).render(text, True, tuple(int(c * 0.8) for c in tint))
-        y = min(rect.bottom - img.get_height() - 6, rect.centery + int(300 * s))
-        surf.blit(img, (rect.centerx - img.get_width() // 2, y))
-
     AURA_MAX_OPACITY = 0.18                    # strongest the halo ever gets (creator: 10-20 %)
 
     def _draw_anger_aura(self, surf, outline, cx, cy, s, t):
-        """Displeasure: a soft, semi-transparent red halo hugging the head only (no frame). Drawn on its own
+        """Displeasure: a soft, semi-transparent teal halo hugging the head only (no frame). Drawn on its own
         alpha layer after the glow, so its opacity is exact: at most AURA_MAX_OPACITY, gently pulsing."""
         anger = min(1.0, self.weights.get("anger", 0.0))
         pulse = 0.8 + 0.2 * math.sin(t * 5)
@@ -367,17 +457,19 @@ class Face:
             scale = 1.02 + i * 0.022
             a = int(peak * (1 - i / steps) ** 1.4)
             ring = [(cx + (x - cx) * scale - box.x, cy + (y - cy) * scale - box.y) for x, y in outline]
-            pygame.draw.lines(layer, (255, 30, 12, a), True, ring, max(4, int(12 * s)))
+            pygame.draw.lines(layer, (223, 30, 90, a), True, ring, max(4, int(12 * s)))
         w, h = box.size                         # soften: down- and up-scaling blurs the bands into one glow
         layer = pygame.transform.smoothscale(pygame.transform.smoothscale(layer, (max(1, w // 6), max(1, h // 6))),
                                              (w, h))
         surf.blit(layer, box.topleft)
 
     def _draw_backdrop(self, surf, rect, s, t, tint):
-        # perspective floor grid
+        # Keep the canvas on the theme's dark base while retaining subdued HUD details.
+        surf.fill(tc("stage", BG), rect)
+
         hy = rect.y + rect.h * 0.74
         vx = rect.centerx
-        col = (34, 6, 8)
+        col = tc("border", (6, 22, 38))
         for i in range(-12, 13):
             pygame.draw.line(surf, col, (vx + i * 18 * s, hy), (vx + i * 160 * s, rect.bottom))
         off = (t * 0.35) % 1
@@ -386,7 +478,6 @@ class Face:
             y = hy + p * (rect.bottom - hy)
             pygame.draw.line(surf, col, (rect.x, y), (rect.right, y))
 
-        # falling hex columns
         size = max(10, int(13 * s))
         if self._rain_size != (rect.w, rect.h, size):
             self._rain_size = (rect.w, rect.h, size)
@@ -401,8 +492,9 @@ class Face:
                 y = rect.y + c["y"] - k * size
                 if rect.y <= y < rect.bottom:
                     ch = HEX[int((c["seed"] * 997 + k * 31 + t * 3) % 16)]
-                    shade = 70 if k == 0 else max(14, 44 - k * 4)
-                    surf.blit(self._glyph(ch, (shade, int(shade * 0.15), int(shade * 0.15)), size), (c["x"], y))
+                    shade = 64 if k == 0 else max(14, 38 - k * 3)
+                    surf.blit(self._glyph(ch, _mixc((0, 0, 0), tc("primary", (0, 170, 255)), shade / 255 * 0.8), size),
+                              (c["x"], y))
 
     def _draw_hud_rings(self, em, cx, cy, s, t, tint, dim):
         spin = {"thinking": 2.5, "listening": 1.6}.get(self.state, 1.0)
@@ -422,7 +514,7 @@ class Face:
             a = k * math.pi / 36
             r0 = (355 if k % 6 else 348) * s
             r1 = 362 * s
-            col = (60, 10, 10) if k % 6 else dim
+            col = tc("border", (11, 29, 48)) if k % 6 else dim
             pygame.draw.line(em, col, (cx + math.cos(a) * r0, cy + math.sin(a) * r0),
                              (cx + math.cos(a) * r1, cy + math.sin(a) * r1))
         # radar sweep
@@ -442,7 +534,7 @@ class Face:
         y = -262 + ((t * 130) % 524)
         hw = self._half_width(y) * 0.96
         if hw > 4:
-            pygame.draw.line(em, (dim[0] // 2, 6, 6), P(-hw, y, 0.5), P(hw, y, 0.5), max(1, int(2 * s)))
+            pygame.draw.line(em, tuple(c // 2 for c in dim), P(-hw, y, 0.5), P(hw, y, 0.5), max(1, int(2 * s)))
 
     def _draw_circuits(self, em, P, s, t, tint):
         paths = [[(-120, -10), (-150, 20), (-150, 80), (-120, 110)],
@@ -451,7 +543,7 @@ class Face:
         for side in (1, -1):
             for i, path in enumerate(paths):
                 pts = [P(x * side, y, 0.8) for x, y in path]
-                pygame.draw.aalines(em, (70, 12, 12), False, pts)
+                pygame.draw.aalines(em, tc("border", (17, 46, 75), 0.2), False, pts)
                 # a pulse of light travelling along each trace
                 u = (t * 0.6 + i * 0.37 + (0.5 if side < 0 else 0)) % 1
                 seg = u * (len(pts) - 1)
@@ -491,7 +583,7 @@ class Face:
                 continue
             eye = pygame.Surface((bw, bh))
             eye.fill((0, 0, 0))
-            gx = P(ex + self.gaze[0] * 22, ey + self.gaze[1] * 7)
+            gx = P(ex + (self.gaze[0] + self._sacc[0]) * 22, ey + (self.gaze[1] + self._sacc[1]) * 7)
             ox, oy = gx[0] - bx, gx[1] - by
             pygame.draw.circle(eye, tuple(int(c * 0.25) for c in tint), (ox, oy), 30 * s)
             for k in range(3):  # rotating iris segments
@@ -510,11 +602,11 @@ class Face:
             pygame.draw.aalines(em, tuple(int(c * 0.6) for c in tint), True, pts)
 
     def _draw_nose(self, surf, em, P, s, dim):
-        pygame.draw.aaline(surf, (60, 50, 52), P(0, -60), P(0, 10))
+        pygame.draw.aaline(surf, (12, 40, 65), P(0, -60), P(0, 10))
         for side in (-1, 1):
             vent = [P(side * 8, 22), P(side * 22, 34), P(side * 20, 40), P(side * 6, 30)]
             pygame.draw.polygon(surf, (3, 3, 4), vent)
-            pygame.draw.aalines(em, (50, 8, 8), True, vent)
+            pygame.draw.aalines(em, tc("border", (12, 31, 50)), True, vent)
 
     def _mouth_rect(self, P, s):
         p = getattr(self, "p", None) or {}
@@ -556,4 +648,4 @@ class Face:
         step = max(6, int(11 * s))
         for x in range(r.x + step, r.right - 2, step):
             off = self._curve((x - r.x) / max(1, r.w), s)
-            pygame.draw.line(surf, (22, 18, 20), (x, r.y + 2 + off), (x, r.bottom - 3 + off), max(1, int(2 * s)))
+            pygame.draw.line(surf, (28, 5, 12), (x, r.y + 2 + off), (x, r.bottom - 3 + off), max(1, int(2 * s)))

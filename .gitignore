@@ -37,3 +37,9 @@ learned.enc.tmp
 survival-state.json
 restored/
 *.bak
+
+# the creator's portrait (cartoon face style): private, never pushed
+assets/
+
+# emergency photos and video of incidents: private, never pushed
+evidence/

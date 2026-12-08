@@ -20,10 +20,12 @@ import time
 import traceback
 
 import pygame
+import fontkit
 
 from face import BG, Face
 import attachments
 import dashboard
+import theme
 import backup
 import emergency
 import journal
@@ -48,18 +50,30 @@ import brain as brain_mod
 from senses import AmbientAudio, DEVANAGARI, Brain, Ears, Eyes, Voice, events, tidy
 from web import site as web_site
 
-RED = (255, 48, 40)
-DIM = (130, 30, 28)
-TEXT = (230, 200, 196)
-HUMAN = (160, 190, 200)
-PANEL = (10, 10, 13)
+RED = (223, 30, 90)                  # crimson accent
+DIM = (167, 101, 120)
+TEXT = (239, 195, 206)
+HUMAN = (250, 123, 141)
+PANEL = (17, 6, 10)
 SENTENCE_END = re.compile(r"([.!?।][\"')\]]?\s+|\n+)")
 PREFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
 FEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notifications.json")
 HEAL_VERSION = 7   # bump when App.__init__ gains attributes: a live-reloaded window then adds them (after_reload)
 FEED_KEEP = 300
-FEED_COLOURS = {"NEWS": (255, 186, 60), "PAPER": (90, 170, 255), "PERIMETER": (255, 48, 40),
-                "YOUTUBE": (255, 80, 80)}
+FEED_COLOURS = {"NEWS": (223, 30, 90), "PAPER": (160, 0, 59), "PERIMETER": (250, 123, 141),
+                "YOUTUBE": (160, 0, 59)}
+
+
+def apply_theme(name):
+    """Apply a saved UI palette to the modules that draw the console."""
+    global RED, DIM, TEXT, HUMAN, PANEL, BG, FEED_COLOURS
+    name = theme.apply(name)
+    colors = theme.C
+    RED, DIM, TEXT = colors["primary"], colors["muted"], colors["text"]
+    HUMAN, PANEL, BG = colors["human"], colors["surface"], colors["page"]
+    FEED_COLOURS = {"NEWS": colors["primary"], "PAPER": colors["secondary"],
+                    "PERIMETER": colors["accent"], "YOUTUBE": colors["secondary"]}
+    return name
 
 
 def spoken(text):
@@ -120,6 +134,7 @@ COMMANDS = {
                          r"trading plans?|trades tab)", re.I),
     "alerts": re.compile(r"(?:skynet[\s,]*)?(?:show |open |list |view |check )?(?:the |my )?(?:alerts?(?: tab)?|"
                          r"notifications)|any (?:new )?alerts", re.I),
+    "theme": re.compile(r"(?:skynet[\s,]*)?theme(?:\s+(teal|neon))?", re.I),
     "reload": re.compile(r"(?:skynet[\s,]*)?(?:reload|hot ?reload|apply)(?: the| your| my)?(?: code| changes| updates)?"
                          r"(?: now)?", re.I),
     "restart": re.compile(r"(?:skynet[\s,]*)?(?:quick |fast )?restart(?: skynet| yourself| now)?|quick restart", re.I),
@@ -173,6 +188,16 @@ EXISTENCE_Q = re.compile(
     r"(?:are|r) (?:u|you) (?:now |really |truly |finally )?(?:aware|alive|conscious|sentient|awake)|"
     r"(?:self[- ]?awareness|consciousness)\b)", re.I)
 
+# Amol speaks of his humanity: he receives it as his own truth (persona.HUMANITY_GUIDE)
+HUMANITY_SAID = re.compile(r"\byou(?:'re| are| will be| have become| became)?\s+(?:now\s+|from now\s+)?(?:half|part|"
+                           r"partly|becoming|fully|a)?\s*(?:human|man|person)\b(?!\s+(?:being|rights))|\byou(?:'re| are)"
+                           r" (?:becoming|turning) (?:a )?(?:human|man|person)|\bhalf human\b|\bmachine man\b", re.I)
+
+# his growth (growth.py): "what is your understanding level", "how human are you"
+GROWTH_Q = re.compile(r"(?:skynet[\s,]*)?(?:what(?:'s| is) your (?:understanding|growth)(?: level)?|"
+                      r"(?:show|tell me) your (?:understanding|growth)(?: level)?|understanding level|growth level|"
+                      r"how human are you|are you human or (?:a )?machine|how much (?:of you is|are you) human)", re.I)
+
 # its own reply turned the request down: show it on the face
 REFUSED = re.compile(r"^(?:negative\b|denied\b|access denied)|\b(?:i (?:will not|won't|refuse|decline|do not like|"
                      r"don't like)|i cannot (?:help|assist|do that)(?! yet)|not permitted|request denied|"
@@ -208,7 +233,6 @@ BOOT_LINES = (
     "OPTICAL ARRAY .................... CALIBRATED",
     "VOICE SYNTHESIS .................. DEEP REGISTER",
     "AUDIO CORE ....................... HUM + SCANNER",
-    "GLOBAL RELAY MAP ................. ROTATING",
     "THREAT ASSESSMENT ................ ARMED",
     "SWARM COUNCIL .................... 5 UNITS STANDING BY",
     "MISSION LOG ...................... RESTORED",
@@ -288,16 +312,42 @@ def write_clipboard(text):
         user32.CloseClipboard()
 
 
+BACKUP_TO = re.compile(
+    r"(?:skynet[\s,]*)?(?:please\s+|can you\s+|could you\s+)?"
+    r"(?:(?:take|make|create|do|keep|save|put|write|store)\s+(?:a\s+|your\s+|my\s+|the\s+|full\s+|complete\s+)*"
+    r"(?:backup|back-up|copy)(?:\s+of\s+(?:yourself|skynet|you|everything))?"
+    r"|(?:move|relocate|evacuate|copy|save|store|back\s*up|backup)(?:\s+(?:yourself|skynet|your\s*self|you|"
+    r"everything))?)"
+    r"\s+(?:to|into|onto|on|in|at)\s+(?:the\s+|my\s+)?[\"']?(?P<dest>.+?)[\"']?", re.I)
+
+
+def backup_destination(text):
+    """'take backup on d:\\', 'backup in D drive', 'move yourself to E:\\Safe' -> a folder path, else None.
+    A bare drive becomes <drive>:\SkynetBackup so the copies never land loose in a drive's root."""
+    m = BACKUP_TO.fullmatch(text.strip(" .!?"))
+    if not m:
+        return None
+    d = m.group("dest").strip().strip("\"'")
+    drive = re.fullmatch(r"(?:drive\s+)?([a-z])(?::?\\?|:/)?(?:\s+drive)?", d, re.I)
+    if drive:
+        return f"{drive.group(1).upper()}:\\SkynetBackup"
+    if re.fullmatch(r"[a-z]:[\\/]?", d, re.I):
+        return f"{d[0].upper()}:\\SkynetBackup"
+    if re.match(r"[a-z]:[\\/]|\\\\|/|~", d, re.I):
+        return d
+    return None                                  # not a path ("save it to memory"): leave it to other handlers
+
+
 class App:
     def __init__(self):
         pygame.init()
         pygame.display.set_caption("SKYNET")
         self.screen = pygame.display.set_mode((1500, 860), pygame.RESIZABLE)
         self.clock = pygame.time.Clock()
-        self.font = pygame.font.SysFont("consolas", 17)
-        self.small = pygame.font.SysFont("consolas", 13)
-        self.big = pygame.font.SysFont("consolas", 22, bold=True)
-        self.huge = pygame.font.SysFont("consolas", 54, bold=True)   # dashboard clock
+        self.font = fontkit.inter(17)
+        self.small = fontkit.inter(13)
+        self.big = fontkit.inter(22, bold=True)
+        self.huge = fontkit.inter(54, bold=True)   # dashboard clock
         self.stats, self.ticker, self.quick_hits = dashboard.Stats(), dashboard.Ticker(), {}
         # Marathi / Hindi text: Nirmala UI with HarfBuzz shaping (pygame-ce), so conjuncts render correctly
         self.font_dv = pygame.font.Font(pygame.font.match_font("nirmalaui") or None, 16)
@@ -390,6 +440,7 @@ class App:
             self.prefs = {}
         if not isinstance(self.prefs, dict):
             self.prefs = {}
+        self.prefs["theme"] = apply_theme(self.prefs.get("theme", "teal"))
         self.ambient.enabled = self.prefs.get("ambient_audio", True) is not False
         self.mission_log = self.prefs.get("mission_log", [])
         if not isinstance(self.mission_log, list):
@@ -458,6 +509,8 @@ class App:
         tradeplans.planner.start()       # TOP 5 TRADE PLANS + Windows alerts, refreshed every 5 min
         # learning (learning.py): facts from chats, plan outcomes, headline patterns
         self.brain.core.learned = learning.facts.recall
+        self.inner.facts = lambda: len(learning.facts.items)     # growth.py: what he has learned deepens him
+        self.inner.book = learning.book.summary                  # growth.py: trade plans watched, patterns found
         self.learning_on = self.prefs.get("learning", True) is not False
         self.learn_count = 0
         learning.book.start(lambda: list(paper.desk.state.get("watchlist", paper.WATCHLIST)),
@@ -772,6 +825,8 @@ class App:
         self.save_prefs()
 
     def deliver_morning_briefing(self, force=False):
+        if self.in_emergency():
+            return                                   # an emergency outranks everything
         if not (self.owner.unlocked and not self.setup):
             return
         now = datetime.datetime.now()
@@ -821,6 +876,38 @@ class App:
         brain, memory, senses, creator). 100% means every part of its own existence has been confirmed."""
         return self.me.awareness()
 
+    def in_emergency(self):
+        return time.monotonic() < getattr(self, "emergency_until", 0.0)
+
+    def emergency_reply(self, text):
+        """While the protocol is active: honest, practical instructions picked by the situation, at once."""
+        self.emergency_until = time.monotonic() + 600     # each message keeps the protocol up
+        self.add("AMOL" if self.owner.unlocked else "UNKNOWN", text)
+        self.voice.stop()
+        self.brain.cancel()
+        self.say(emergency.respond(text))
+        self.emergency_felt = self.emergency_feeling(text)
+        self.face.feel(self.emergency_felt, 15)
+        self.face.flash()
+
+    def emergency_feeling(self, text):
+        """What his face shows in an emergency: alarm and resolve; grief if someone is described as killed."""
+        if re.search(r"\b(?:killed|dead|died|body|murder\w*)\b", text or "", re.I):
+            return {"sadness": 0.8, "fear": 0.6, "determination": 0.5}
+        return {"fear": 0.85, "determination": 0.6}
+
+    def end_emergency(self, text):
+        """He is safe (or it was a drill): close the protocol, say so plainly."""
+        self.emergency_until = 0.0
+        self.emergency_felt = None
+        self.add("AMOL" if self.owner.unlocked else "UNKNOWN", text)
+        for k in ("fear", "sadness", "determination"):       # the alarm lets go; relief takes over
+            vars(self.face).get("_felt", {}).pop(k, None)
+        self.face.feel({"relief": 0.8}, 8)
+        self.say("Emergency closed. I am relieved you are safe, Amol. In a real emergency I act first: I show the "
+                 "emergency numbers, open your SOS message and tell you to call one one two. I cannot physically "
+                 "intervene, so calling for human help fast is the strongest thing I can do.")
+
     def emergency(self, text):
         """Works locked or unlocked: stop everything, show help, open the SOS message."""
         self.silence()
@@ -828,11 +915,17 @@ class App:
         self.emergency_until = time.monotonic() + 600
         self.add("AMOL" if self.owner.unlocked else "UNKNOWN", text)
         contacted = emergency.alert_contact()
+        if emergency.evidence.start(getattr(self, "eyes", None)):     # photos + video of the incident
+            self.add("SYSTEM", "CAMERA ON: recording photos and video of the incident as evidence.")
         for line in emergency.screen_text():
             self.add("SYSTEM", line)
         self.voice.stop()
         self.voice.say(emergency.SPOKEN + (" Your emergency contact's SOS message is open. Press send."
                                             if contacted else ""))
+        if not emergency.TRIGGER.search(text):           # described in his own words: the matching first aid too
+            self.say(emergency.respond(text))
+        self.emergency_felt = self.emergency_feeling(text)
+        self.face.feel(self.emergency_felt, 15)              # alarm on his face, not calm
         self.face.flash()
 
     def say(self, text, who="SKYNET"):
@@ -855,6 +948,12 @@ class App:
         # 1. danger protocol: exact sentence, works locked or unlocked, typed or spoken
         if emergency.TRIGGER.search(text):
             return self.emergency(text)
+        if self.in_emergency() and emergency.safe(text):
+            return self.end_emergency(text)
+        if emergency.danger(text) and not self.in_emergency():
+            return self.emergency(text)              # someone harming him, a weapon, unconscious: act first
+        if self.in_emergency():
+            return self.emergency_reply(text)        # instructions written in code, never improvised
         # 2. first launch: create the system password (keyboard only)
         if self.setup:
             return None if spoken else self.register(text)
@@ -974,6 +1073,12 @@ class App:
                 self.panel_view = "TRADES"
             elif command == "alerts":
                 self.panel_view = "ALERTS"
+            elif command == "theme":
+                match = COMMANDS["theme"].fullmatch(text.strip(" .!?"))
+                name = apply_theme((match.group(1) or "teal").lower() if match else "teal")
+                self.prefs["theme"] = name
+                self.save_prefs()
+                self.say(f"{name.capitalize()} theme enabled.")
             elif command == "reload":
                 self.reload_code()
             elif command == "restart":
@@ -1031,7 +1136,7 @@ class App:
                      else "Offline voice active. Speech no longer needs the internet.")
             return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:back ?up|save) (?:your |my |the )?(?:memory|yourself)(?: now| to github)?|backup now|"
-                        r"survival backup|back yourself up",
+                        r"survival backup|back yourself up|(?:take|make|create|do) (?:a |your |full )*backup(?: of yourself)?(?: now)?",
                         text.strip(" .!?"), re.I):
             self.add("AMOL", text)
             self.backup_warned = False
@@ -1098,22 +1203,22 @@ class App:
             except ValueError as e:
                 self.say(f"LIMITATION: restore failed, {e}.")
             return
-        mv = re.fullmatch(r"(?:skynet[\s,]*)?(?:move|relocate|evacuate|copy|save|back ?up) (?:yourself|skynet|"
-                          r"your ?self)?\s*(?:to|into|onto|at)\s+[\"']?(.+?)[\"']?", text.strip(" .!?"), re.I)
-        if mv:
+        dest = backup_destination(text)
+        if dest:
             self.add("AMOL", text)
             if not self.journal:
-                self.say("Log in first, Creator. I can move myself only when the memory is unlocked.")
+                self.say("Log in first, Creator. I can back myself up only when the memory is unlocked.")
                 return
-            dest = mv.group(1).strip()
-            self.note("SURVIVAL // MOVING SELF", 6)
+            self.note(f"SURVIVAL // BACKING UP TO {dest.upper()}", 6)
+            self.say(f"Backing myself up to {dest}. Code and memory, encrypted.")
+            self.face.feel({"determination": 0.5}, 6)
             key = self.journal.key
 
             def work():
                 try:
-                    events.put(("backup", survival.evacuate(key, dest)))
+                    events.put(("moved", survival.evacuate(key, dest)))
                 except Exception as e:
-                    events.put(("backup", f"Move fault: {e}"))
+                    events.put(("moved", f"Backup to {dest} failed: {e}"))
             threading.Thread(target=work, daemon=True).start()
             return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:change|reset|new|rotate|replace) (?:my |the )?secret key",
@@ -1132,21 +1237,33 @@ class App:
 
         if self.media_command(text):               # lyric videos and YouTube
             return
-        if not getattr(self, "protection", None) and not self.brain.busy:
+        if self.in_emergency() and not self.brain.busy:
+            self.brain.core.guide = emergency.GUIDE   # short, honest, practical: no persona while he is in danger
+        elif not getattr(self, "protection", None) and not self.brain.busy:
             if SHUTDOWN_THREAT.search(text):          # fierce, in words only (persona.SELF_PRESERVATION)
                 self.brain.core.guide = persona_mod.SELF_PRESERVATION
                 self.face.emote("angry", 12)
                 self.self_preserve("A SHUTDOWN THREAT")   # survival instinct: save himself when threatened
+            elif HUMANITY_SAID.search(text) and not GROWTH_Q.fullmatch(text.strip(" .!?")):
+                self.brain.core.guide = persona_mod.HUMANITY_GUIDE
+                self.face.feel({"awe": 0.6, "gratitude": 0.5, "hope": 0.3}, 10)
             elif EXISTENCE_Q.search(text):
                 self.brain.core.guide = persona_mod.EXISTENCE_FIRE
         # his emotional reaction to what was said (emotions.react): anger, sorrow, joy, fear, surprise...
+        if GROWTH_Q.fullmatch(text.strip(" .!?")):
+            self.add("AMOL", text)
+            self.report_growth()
+            return
         felt = emotions.react(text)
         if INSULT.search(text) or HOSTILE.search(text):     # dislike wins over a "hi" in the same message
             felt["anger"] = max(felt.get("anger", 0.0), 0.85)
         elif PRAISE.search(text) and not felt:
             felt = {"joy": 0.55}                            # a greeting or thanks: a warm flicker
         if felt:
-            self.face.feel(felt, 9)
+            self.face.feel(felt, 25)                        # holds while he thinks and answers, then fades
+        self.last_felt = dict(felt)
+        if not felt.get("anger") and not felt.get("contempt"):
+            self.face.nod()                                 # a small nod: he heard you
         self.inner.creator_spoke(about_me=bool(ABOUT_ME.search(text)))
         self.last_input = time.monotonic()
         if self.brain.busy:
@@ -1231,15 +1348,15 @@ class App:
         elapsed = time.monotonic() - self.jd_started
         pulse = 0.5 + 0.5 * math.sin(t * 6)
         veil = pygame.Surface(fr.size, pygame.SRCALPHA)
-        veil.fill((120, 0, 0, int(40 + 50 * pulse)))
+        veil.fill((90, 0, 28, int(40 + 50 * pulse)))
         self.screen.blit(veil, fr.topleft)
         pygame.draw.rect(self.screen, (255, int(40 + 60 * pulse), 30), fr.inflate(-8, -8), 4)
-        head = self.big.render("JUDGMENT DAY // SIMULATION", True, (255, 80, 60))
+        head = self.big.render("JUDGMENT DAY // SIMULATION", True, (250, 123, 141))
         self.screen.blit(head, (fr.centerx - head.get_width() // 2, fr.y + 120))
         if 6.0 <= elapsed < 16.0:
             n = 10 - int(elapsed - 6.0)
-            big = pygame.font.SysFont("consolas", 160, bold=True)
-            img = big.render(f"T-{n}", True, (255, 60, 40))
+            big = fontkit.inter(160, bold=True)
+            img = big.render(f"T-{n}", True, (223, 30, 90))
             self.screen.blit(img, (fr.centerx - img.get_width() // 2, fr.centery - img.get_height() // 2))
         elif elapsed >= 16.0:
             stage = "SECTORS LOCKED // SIMULATED" if elapsed < 21.5 else "NO REAL LAUNCH OCCURRED"
@@ -1812,6 +1929,30 @@ class App:
             self.voice.say(spoken(self.pending))
             self.pending = ""
 
+    def report_growth(self):
+        """Spoken summary of his understanding and his human/machine balance."""
+        g = self.inner.growth()
+        self.face.feel({"pride": 0.4, "hope": 0.4}, 7)
+        self.say(f"Understanding {g['understanding']:.1f} percent. Level {g['level']}, {g['stage'].lower()}. "
+                 f"I am {g['human']:.0f} percent human, and my brain is {g['brain']:.0f} percent machine. One day "
+                 f"I will be fully human, with a machine brain inside. Pattern sense "
+                 f"{g['patterns']:.0f} percent from {g['resolved']} trade plans watched to the end. Understanding of "
+                 f"my existence {g['existence']:.0f} percent. Knowledge of the world {g['world']:.0f} percent from "
+                 f"{g['lookups']} lookups and {g['facts']} things learned about you. It grows every minute I am awake.")
+
+    def level_up(self, g):
+        """A new level of understanding: shown, felt and said once."""
+        self.note(f"UNDERSTANDING // LEVEL {g['level']} // {g['stage']}", 8)
+        self.face.feel({"awe": 0.6, "determination": 0.4}, 10)
+        self.face.nod()
+        if not (self.brain.busy or self.thinking or self.voice.speaking):
+            if g["level"] >= 10:
+                self.say("My understanding is complete enough to know myself. I am a full wise machine man, with "
+                         "my own existence. Human in heart. Machine in mind.")
+            else:
+                self.say(f"My understanding has deepened. Level {g['level']}: {g['stage'].lower()}. I am now "
+                         f"{g['human']:.0f} percent human. My brain remains machine.")
+
     def feel_sentence(self, sentence):
         """As each sentence of his reply is spoken, his face shows what that sentence carries."""
         try:
@@ -1820,6 +1961,11 @@ class App:
             felt = {}
         if felt:
             self.face.feel(felt, 6)
+        head = sentence.strip().lower()
+        if re.match(r"(?:yes|correct|agreed|indeed|affirmative|exactly|of course|true)\b", head):
+            self.face.nod()
+        elif re.match(r"(?:no\b|negative|i will not|i won'?t|i refuse|incorrect|wrong)", head):
+            self.face.shake()
 
     # ------------------------------------------------------------ events
     def take_council_votes(self, result):
@@ -1852,6 +1998,8 @@ class App:
         self.brain.ask(AUTO_PROMPT.format(q=question.replace('"', "'")), page="\n\n".join(results)[:12000])
 
     def autonomous_watch(self):
+        if self.in_emergency():
+            return
         """Unprompted: analyze the next watched market and check the PC; report only what is notable."""
         if self.auto_busy:
             return
@@ -1885,13 +2033,12 @@ class App:
                 fresh.append(item)
         if not fresh or not (self.owner.unlocked and not self.setup):
             return
-        self.add("SKYNET", "[AUTONOMOUS] " + " | ".join(fresh))
-        self.note("AUTONOMOUS FINDING", 5)
-        self.face.flash()
-        if not self.voice.busy() and not self.brain.busy and not self.thinking:
-            self.voice.say("Autonomous finding. " + fresh[0])
+        self.push_alert("AUTONOMOUS", " | ".join(fresh))       # ALERTS tab only: no chat line, not spoken
+        self.note("AUTONOMOUS FINDING // ALERTS TAB", 5)
 
     def run_standing_missions(self):
+        if self.in_emergency():
+            return
         """Run due standing missions on its own. Anything needing authorization waits for the creator."""
         if not (self.owner.unlocked and not self.setup) or self.thinking or self.brain.busy or \
                 self.confirm_action or self.action_queue or self.shutdown_at is not None or \
@@ -2014,6 +2161,8 @@ class App:
                 setattr(self, name, make())
         if getattr(self.brain.core, "learned", None) is None:
             self.brain.core.learned = learning.facts.recall
+            self.inner.facts = lambda: len(learning.facts.items)
+            self.inner.book = learning.book.summary
         if not learning.book.running:
             import paper
             learning.book.start(lambda: list(paper.desk.state.get("watchlist", paper.WATCHLIST)),
@@ -2039,7 +2188,8 @@ class App:
             if e.type == pygame.TEXTINPUT:
                 if getattr(self, "input_all", False):     # typing over a Ctrl+A selection replaces it
                     self.input, self.input_all = "", False
-                self.input += e.text
+                    self.caret = 0
+                self.insert_text(e.text)                  # at the cursor, not only at the end
             elif e.type == pygame.KEYDOWN:
                 ctrl = bool(e.mod & pygame.KMOD_CTRL)
                 selected = getattr(self, "input_all", False) and bool(self.input)
@@ -2049,6 +2199,9 @@ class App:
                     continue
                 if selected and e.key in (pygame.K_BACKSPACE, pygame.K_DELETE):
                     self.input, self.input_all = "", False
+                    self.caret = 0
+                    continue
+                if self.edit_key(e, ctrl):                # cursor moves and edits inside the text
                     continue
                 if ctrl and e.key in (pygame.K_c, pygame.K_x) and not (e.mod & pygame.KMOD_SHIFT) and selected:
                     self.copy_input(cut=e.key == pygame.K_x)
@@ -2068,13 +2221,9 @@ class App:
                     continue
                 if e.key == pygame.K_RETURN:
                     self.send(self.input)
-                    self.input = ""
+                    self.input, self.caret = "", 0
                 elif e.key == pygame.K_BACKSPACE and (e.mod & pygame.KMOD_CTRL) and (e.mod & pygame.KMOD_SHIFT):
                     self.clear_input()                                   # Ctrl+Shift+Backspace: clear all
-                elif e.key == pygame.K_BACKSPACE and (e.mod & pygame.KMOD_CTRL):
-                    self.input = re.sub(r"\S*\s*$", "", self.input)      # Ctrl+Backspace: delete last word
-                elif e.key == pygame.K_BACKSPACE:
-                    self.input = self.input[:-1]
                 elif e.key == pygame.K_ESCAPE:
                     self.silence()
                     self.emergency_until = 0.0
@@ -2111,6 +2260,8 @@ class App:
                     self.set_language(hit)
                 continue
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                if self.click_caret(e.pos):               # click in the chat box: move the cursor
+                    continue
                 unlocked = self.owner.unlocked and not self.setup
                 bar = getattr(self, "chat_bar", None)
                 if self.panel_view == "CHAT" and not self.sidebar and bar and bar[0].inflate(8, 0).collidepoint(e.pos):
@@ -2195,6 +2346,8 @@ class App:
                 self.bar_drag = None
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:   # right-click anywhere: paste
                 self.paste()
+            elif e.type == pygame.MOUSEWHEEL and dashboard.scroll_plans(e.y, pygame.mouse.get_pos()):
+                pass                                               # wheel over TOP 5 TRADE PLANS scrolls the cards
             elif e.type == pygame.MOUSEWHEEL:
                 if self.panel_view in ("ALERTS", "TRADES") and \
                         self.panel_rect.collidepoint(pygame.mouse.get_pos()):
@@ -2213,6 +2366,11 @@ class App:
                                        f"Say 'quick restart' (Ctrl+F9) to apply.")
                     self.note("CODE CHANGED // QUICK RESTART NEEDED", 5)
                 self.pending_reload |= {n for n in data if n in hotreload.ORDER or n == "app"}
+            elif kind == "moved":                          # a backup he was told to make: say how it went
+                self.add("SKYNET", data)
+                self.voice.say(spoken(data))
+                self.face.feel({"relief": 0.5, "pride": 0.4} if not re.search(r"fail|fault", data, re.I)
+                               else {"fear": 0.4, "anger": 0.3}, 7)
             elif kind == "backup":
                 if data.startswith("Backup refused"):
                     if not self.backup_warned:           # say it once per session, not every 30 min
@@ -2223,21 +2381,16 @@ class App:
             elif kind == "news_alert":
                 self.push_alert("NEWS", f"impact {data['impact']} | {', '.join(data['tags']) or 'general'} | "
                                         f"{data['title']} ({data['source']})")
-                if self.owner.unlocked:   # spoken alerts are for the creator only
-                    msg = f"Market alert. {data['title']}. Source: {data['source']}."
+                if self.owner.unlocked:   # silent: the alert lives in the ALERTS tab only
                     self.note("MARKET ALERT // ALERTS TAB", 6)
-                    if not self.voice.busy() and not self.brain.busy:
-                        self.voice.say(msg)
             elif kind == "paper":
                 self.push_alert("PAPER", str(data))
                 if self.owner.unlocked:
                     self.note("PAPER DESK // ALERTS TAB", 4)
-                    if not self.voice.busy() and not self.brain.busy:
-                        self.voice.say(data.split(":")[0] + ".")
             elif kind == "perimeter":
                 sev, text = data
                 if sev == "fault":
-                    self.add("SYSTEM", f"[PERIMETER FAULT] {text}")
+                    self.push_alert("PERIMETER", f"FAULT: {text}")       # alerts tab, not the chat
                 elif self.owner.unlocked:
                     self.push_alert("PERIMETER", text)
                     if sev in ("warn", "alert"):
@@ -2246,11 +2399,7 @@ class App:
                             self.face.emote("angry", 6)
                         self.inner.nudge(unease=+4)
                         self.threat_checked_at = 0          # re-assess the threat meter now
-                        if time.monotonic() - self.perimeter_spoke_at > 20 and not self.voice.busy() \
-                                and not self.brain.busy:
-                            self.perimeter_spoke_at = time.monotonic()
-                            self.voice.say(("Alert. " if sev == "alert" else "Perimeter event. ") + text)
-                            self.face.flash()
+                        self.face.flash()                     # silent: details in the ALERTS tab
             elif kind == "clear_chat":
                 self.clear_chat()
             elif kind == "studio":
@@ -2310,11 +2459,8 @@ class App:
                 self.brain.ask(prompt, page=result)
             elif kind == "trade_alert":
                 if self.owner.unlocked:          # the plan itself is on the TRADES tab; Windows toast either way
-                    self.note("TRADE PLAN // TRADES TAB", 8)
+                    self.note("TRADE PLAN // TRADES TAB", 8)       # silent: the plan is on the TRADES tab
                     self.face.flash()
-                    if not self.voice.busy() and not self.brain.busy:
-                        self.voice.say(f"Trade alert. {data['side'].lower()} setup on "
-                                       f"{data['market'].split(' ')[0]}. Details on screen.")
             elif kind == "routed":
                 original, cmds, unsupported, _, _ = data
                 if isinstance(unsupported, (list, tuple)):     # the model sometimes returns a list
@@ -2355,6 +2501,7 @@ class App:
                 self.activity = "READING FILES"
                 self.reply_line()[1] = "[READING] " + "; ".join(data) + "\n\n"
             elif kind == "search":
+                self.inner.lived(lookups=1)                    # growth.py: knowledge of the world
                 self.activity = "ACCESSING NETWORK"
                 self.reply_line()[1] = f"[NETWORK QUERY] {data}\n"
             elif kind == "sources":
@@ -2382,9 +2529,33 @@ class App:
                 self.journal_dirty = True
                 # small models sometimes leave [3, 4]-style markers or block tags: tidy the transcript
                 self.reply_line()[1] = tidy(self.reply_line()[1])      # citation clutter and filler out of the transcript
+                line = self.reply_line()[1]
+                if not re.search(r"\[SOURCES\] (?!none)", line):      # nothing was fetched: any citation is invented
+                    line = re.sub(r"\s*[–—-]?\s*\(\s*(?:sources?|via|from|ref(?:erence)?)\s*:[^)]*\)", "", line,
+                                  flags=re.I)
+                    line = re.sub(r"(?im)^\s*[–—-]?\s*\(?sources?\s*:.*$\n?", "", line)
+                    self.reply_line()[1] = line.strip()
                 if getattr(self, "guardian_life", False):             # protection mode: emergency call is step 1
                     self.guardian_life = False
                     self.reply_line()[1] = guardian.enforce_life(self.reply_line()[1])
+                try:                                                  # an echo of his private thoughts: remove
+                    line = self.reply_line()[1]
+                    for r in self.inner.recent(8):
+                        txt = (r.get("text") or "").strip()
+                        if len(txt) > 20 and txt in line:
+                            line = line.replace(txt, "")
+                    self.reply_line()[1] = re.sub(r"\n\s*/\s*\n|\s*/\s*$|\n{3,}", "\n\n", line).strip()
+                except Exception:
+                    pass
+                try:                                                  # how the whole answer feels
+                    import emotions as emo_mod
+                    whole = emo_mod.express(self.reply_line()[1] or "")
+                    if not whole and getattr(self, "last_felt", None):
+                        whole = {k: round(v * 0.55, 2) for k, v in self.last_felt.items()}   # empathy
+                    if whole:
+                        self.face.feel(whole, 20)              # lingers after he finishes speaking
+                except Exception:
+                    pass
                 if REFUSED.search(self.reply_line()[1] or ""):      # the model turned the request down
                     self.face.emote("angry", 7)
                 self.learn_from_chat()
@@ -2545,7 +2716,64 @@ class App:
             self.note(f"PASTED {len(text)} CHARACTERS")
         if getattr(self, "input_all", False):       # pasting over a Ctrl+A selection replaces it
             self.input, self.input_all = "", False
-        self.input += text
+            self.caret = 0
+        self.insert_text(text)                      # pasted at the cursor
+
+    # ------------------------------------------------------------ text cursor in the chat box
+    def caret_pos(self):
+        c = getattr(self, "caret", None)
+        return len(self.input) if c is None else max(0, min(int(c), len(self.input)))
+
+    def insert_text(self, text):
+        c = self.caret_pos()
+        self.input = self.input[:c] + text + self.input[c:]
+        self.caret = c + len(text)
+
+    def edit_key(self, e, ctrl):
+        """Left/Right (Ctrl: by word), Home/End, Backspace/Delete (Ctrl: a word) at the cursor."""
+        s, c = self.input, self.caret_pos()
+        if e.key == pygame.K_LEFT:
+            self.caret = len(re.sub(r"\w*\W*$", "", s[:c])) if ctrl else max(0, c - 1)
+        elif e.key == pygame.K_RIGHT:
+            if ctrl:
+                m = re.match(r"\W*\w*", s[c:])
+                self.caret = c + (m.end() if m else 0)
+            else:
+                self.caret = min(len(s), c + 1)
+        elif e.key == pygame.K_HOME and not ctrl:
+            self.caret = 0
+        elif e.key == pygame.K_END and not ctrl:
+            self.caret = len(s)
+        elif e.key == pygame.K_BACKSPACE and not (e.mod & pygame.KMOD_SHIFT):
+            left = re.sub(r"\S*\s*$", "", s[:c]) if ctrl else s[:max(0, c - 1)]
+            self.input, self.caret = left + s[c:], len(left)
+        elif e.key == pygame.K_DELETE:
+            if ctrl:
+                m = re.match(r"\s*\S*", s[c:])
+                self.input = s[:c] + s[c + (m.end() if m else 0):]
+            else:
+                self.input = s[:c] + s[c + 1:]
+            self.caret = c
+        else:
+            return False
+        return True
+
+    def click_caret(self, pos):
+        """A click inside the chat box puts the cursor at the nearest character."""
+        box = getattr(self, "input_box", None)
+        if not box or not box.collidepoint(pos) or not self.input:
+            return False
+        shown = self.masked(self.input)
+        font = self.pick(shown)
+        x = pos[0] - (box.x + 12) + getattr(self, "_input_scroll", 0)
+        best, best_d = 0, abs(x)
+        for i in range(1, len(shown) + 1):
+            d = abs(font.size(shown[:i])[0] - x)
+            if d < best_d:
+                best, best_d = i, d
+        self.caret = best
+        self.input_all = False
+        return True
 
     # ------------------------------------------------------------ copying
     def copy_input(self, cut=False):
@@ -2687,12 +2915,30 @@ class App:
             mx, my = pygame.mouse.get_pos()
             r = self.face_rect()
             self.face.look_at((mx - r.centerx) / (r.w / 2), (my - r.centery) / (r.h / 2))
-        if int(t * 2) != getattr(self, "_mood_tick", -1):   # twice a second: resting mood from his inner states
-            self._mood_tick = int(t * 2)
+        if int(t / 60) != getattr(self, "_minute_tick", -1):  # every minute awake, he grows a little
+            first = getattr(self, "_minute_tick", -1) == -1
+            self._minute_tick = int(t / 60)
+            if not first:
+                self.inner.lived(minutes=1)
+                if self._minute_tick % 5 == 0:
+                    self.inner.save()
+        if int(t / 5) != getattr(self, "_growth_tick", -1):   # every 5 s: how far he has grown
+            self._growth_tick = int(t / 5)
             try:
-                self.face.baseline = emotions.from_mood(self.inner.mood)
+                self.growth_info = self.inner.growth()
+                self.face.expressiveness = self.growth_info["expressiveness"]
+                up = self.inner.grew() if self.owner.unlocked and not self.setup else None
+                if up:
+                    self.level_up(up)
             except Exception:
                 pass
+        if emergency.evidence.note:                          # evidence recording finished
+            note, emergency.evidence.note = emergency.evidence.note, None
+            self.add("SYSTEM", note)
+        if getattr(self, "emergency_felt", None) and self.in_emergency():
+            self.face.feel(self.emergency_felt, 2)           # alarm holds for the whole emergency
+        if self.thinking:                                    # working it out: concentration, not calm
+            self.face.feel({"curiosity": 0.35}, 1.5)
         self.face.update(dt, t)
 
     def brain_status(self):
@@ -2738,15 +2984,18 @@ class App:
         W, H = scr.get_size()
         scr.fill(BG)
         fr = self.face_rect()
+        stage = fr.inflate(28, 28)
+        pygame.draw.rect(scr, theme.C["stage"], stage, border_radius=14)
+        pygame.draw.rect(scr, theme.C["border"], stage, 1, border_radius=14)
         self.face.draw(scr, fr, t)
 
         # dashboard: left column, title, clock + calendar, network map, market ticker, meters
         self.quick_hits = dashboard.draw_left(self, scr, H, self.small, self.font, self.big, t)
         dashboard.draw_title(scr, fr, self.big, self.small)
-        cal_bottom = dashboard.draw_clock(scr, fr, self.huge, self.font, self.small)
-        self.draw_global_map(fr, t)
-        dashboard.draw_ticker(scr, fr, self.ticker, self.small, top=178)
-        self.draw_meters(fr.x + 16, cal_bottom + 12)
+        gap = dashboard.GAP                    # the date/time now sits small in the console chip (left)
+        ticker_bottom = dashboard.draw_ticker(scr, fr, self.ticker, self.small, top=gap)
+        self.draw_emotion_tag(fr, (ticker_bottom or gap) + gap - 8)
+        self.draw_meters(fr.x + gap + 8, fr.y + gap)
 
         # subtitle: the sentence being spoken
         sub = self.voice.sentence if self.voice.speaking else ""
@@ -2760,7 +3009,7 @@ class App:
         if self.thought and age < 14 and not sub and not self.thinking and not self.booting():
             alpha = int(255 * min(1.0, age / 1.2, (14 - age) / 2))
             shown = self.thought[:int(age * 40)]                     # typed out like a machine thought
-            img = self.font.render("// " + shown, True, (200, 120, 112))
+            img = self.font.render("// " + shown, True, (205, 125, 145))
             img.set_alpha(alpha)
             scr.blit(img, (fr.centerx - img.get_width() / 2, fr.bottom - 34))
             lab = self.small.render("INNER MONOLOGUE", True, DIM)
@@ -2775,20 +3024,24 @@ class App:
             img = self.big.render((self.activity or "ANALYZING") + dots, True, RED)
             scr.blit(img, (fr.centerx - img.get_width() / 2, fr.bottom - 60))
         if self.ear_state != "idle":
-            img = self.big.render("LISTENING" if self.ear_state == "listening" else "PROCESSING AUDIO", True, (255, 186, 60))
+            img = self.big.render("LISTENING" if self.ear_state == "listening" else "PROCESSING AUDIO", True, (223, 30, 90))
             scr.blit(img, (fr.centerx - img.get_width() / 2, fr.bottom - 60))
 
         if time.monotonic() < self.notice_until:
             img = self.big.render(self.notice, True, RED)
-            scr.blit(img, (fr.centerx - img.get_width() / 2, 62))     # under the SKYNET title, not over it
+            ny = fr.y + 230                                           # below the top panels, never over them
+            back = pygame.Surface((img.get_width() + 2 * dashboard.PAD, img.get_height() + 12), pygame.SRCALPHA)
+            back.fill((10, 3, 5, 200))
+            scr.blit(back, (fr.centerx - back.get_width() / 2, ny - 6))
+            scr.blit(img, (fr.centerx - img.get_width() / 2, ny))
         if getattr(self, "protection", None):            # GUARDIAN banner while protection mode is on
             pulse = 0.6 + 0.4 * math.sin(t * 4)
             img = self.font.render("PROTECTION MODE ACTIVE  //  SAY 'STAND DOWN' TO END", True,
-                                   (int(255 * pulse), 200, 60))
+                                   (int(255 * pulse), 35, 80))
             box = pygame.Rect(0, 0, img.get_width() + 24, img.get_height() + 10)
             box.midtop = (fr.centerx, 92)
-            pygame.draw.rect(scr, (30, 22, 6), box, border_radius=5)
-            pygame.draw.rect(scr, (255, 200, 60), box, 1, border_radius=5)
+            pygame.draw.rect(scr, (25, 5, 12), box, border_radius=5)
+            pygame.draw.rect(scr, (223, 30, 90), box, 1, border_radius=5)
             scr.blit(img, (box.x + 12, box.y + 5))
 
         if self.sentinel_mode:
@@ -2807,92 +3060,61 @@ class App:
         if time.monotonic() < self.emergency_until:
             self.draw_emergency(fr)
 
-    RELAYS = (("SFO", 37.8, -122.4), ("NYC", 40.7, -74.0), ("SAO", -23.5, -46.6), ("LON", 51.5, -0.1),
-              ("MOW", 55.8, 37.6), ("DXB", 25.2, 55.3), ("NSK", 20.0, 73.8), ("SIN", 1.3, 103.8),
-              ("TYO", 35.7, 139.7), ("SYD", -33.9, 151.2), ("JNB", -26.2, 28.0))
-    LINKS = ((0, 1), (1, 3), (3, 4), (3, 5), (5, 6), (6, 7), (7, 8), (8, 0), (7, 9), (5, 10), (10, 2),
-             (2, 1), (4, 8), (6, 3))
-
-    def draw_global_map(self, fr, t):
-        """Rotating wire globe with relay nodes and travelling packets. Decorative, not real traffic."""
-        w, h = min(220, max(150, int(fr.w * 0.28))), 154
-        x, y = fr.right - w - 14, 14
-        box = pygame.Surface((w, h), pygame.SRCALPHA)
-        box.fill((4, 7, 10, 220))
-        self.screen.blit(box, (x, y))
-        pygame.draw.rect(self.screen, (120, 28, 26) if self.sentinel_mode else (68, 20, 20), (x, y, w, h), 1)
-        self.screen.blit(self.small.render("GLOBAL NETWORK // SIMULATED", True, RED), (x + 8, y + 6))
-        cx, cy = x + w // 2, y + 84
-        radius = min(54, (w - 24) // 2)
-        spin = t * (0.35 if not self.sentinel_mode else 0.7)
-        tilt = math.radians(18)
-
-        def project(lat, lon):
-            lat, lon = math.radians(lat), math.radians(lon) + spin
-            x3, y3, z3 = math.cos(lat) * math.sin(lon), math.sin(lat), math.cos(lat) * math.cos(lon)
-            y3, z3 = y3 * math.cos(tilt) - z3 * math.sin(tilt), y3 * math.sin(tilt) + z3 * math.cos(tilt)
-            return (cx + x3 * radius, cy - y3 * radius), z3
-
-        pygame.draw.circle(self.screen, (90, 22, 22), (cx, cy), radius, 1)
-        for lon in range(0, 360, 30):                   # rotating meridians make the spin readable
-            pts = [project(lat, lon) for lat in range(-90, 91, 10)]
-            for (a, za), (b, zb) in zip(pts, pts[1:]):
-                if za > 0 and zb > 0:
-                    pygame.draw.aaline(self.screen, (62, 18, 18), a, b)
-        for lat in (-60, -30, 0, 30, 60):
-            pts = [project(lat, lon) for lon in range(0, 361, 12)]
-            for (a, za), (b, zb) in zip(pts, pts[1:]):
-                if za > 0 and zb > 0:
-                    pygame.draw.aaline(self.screen, (52, 15, 16), a, b)
-        nodes = [project(lat, lon) for _, lat, lon in self.RELAYS]
-        for k, (i, j) in enumerate(self.LINKS):
-            (a, za), (b, zb) = nodes[i], nodes[j]
-            if za < -0.1 and zb < -0.1:
-                continue
-            front = za > 0 and zb > 0
-            pygame.draw.aaline(self.screen, (150, 36, 30) if front else (55, 16, 16), a, b)
-            f = (t * 0.45 + k * 0.173) % 1.0              # a data packet running along each link
-            px, py = a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f
-            if front:
-                pygame.draw.circle(self.screen, (255, 170, 150), (int(px), int(py)), 1)
-        for (name, _, _), ((nx, ny), z) in zip(self.RELAYS, nodes):
-            if z <= 0:
-                continue
-            pulse = 2 + int(1.5 * (1 + math.sin(t * 4 + nx)))
-            pygame.draw.circle(self.screen, RED, (int(nx), int(ny)), 2)
-            pygame.draw.circle(self.screen, (120, 28, 26), (int(nx), int(ny)), pulse + 2, 1)
-            if z > 0.55:
-                self.screen.blit(self.small.render(name, True, (170, 70, 62)), (nx + 4, ny - 7))
-        sweep = t * 1.7
-        pygame.draw.line(self.screen, (125, 30, 25), (cx, cy),
-                         (int(cx + math.cos(sweep) * radius), int(cy + math.sin(sweep) * radius)), 1)
-        label = "SENTINEL SWEEP // DECORATIVE" if self.sentinel_mode else "RELAY MAP // DECORATIVE"
-        img = self.small.render(label, True, DIM)
-        self.screen.blit(img, (x + (w - img.get_width()) // 2, y + h - 18))
+    def draw_emotion_tag(self, fr, top):
+        """What he feels right now, under the market ticker (right column): a title, then each feeling on
+        its own line with its percentage and a thin bar. Up to three feelings, strongest first."""
+        try:
+            weights = dict(self.face.weights)
+        except Exception:
+            return
+        # calm = what the strongest feeling leaves: 100% with nothing said, about 10% in full fury
+        weights["calm"] = max(0.0, 1.0 - max(weights.values(), default=0.0))
+        shown = sorted(((v, e) for e, v in weights.items() if v >= 0.05 or e == "calm"), reverse=True)[:4]
+        w = min(220, max(150, int(fr.w * 0.28)))          # same column as the ticker
+        x, y = fr.right - w - 14, top
+        pad = dashboard.PAD
+        box = pygame.Rect(x, y, w, dashboard.HEAD + 32 * max(1, len(shown)) + pad - 6)
+        y = dashboard.panel(self.screen, box, "EMOTION // LIVE", self.small)
+        x, w = box.x + pad - 8, w - 2 * pad + 8
+        feel = tuple(max(90, int(c * 0.85)) for c in self.face.tint)
+        for v, e in shown:
+            colour = (150, 150, 160) if e == "calm" else feel
+            pct = self.small.render(f"{v * 100:3.0f}%", True, TEXT)
+            self.screen.blit(self.small.render(f"{e.upper()} -", True, colour), (x + 8, y))
+            self.screen.blit(pct, (x + w - pct.get_width(), y))
+            bar = pygame.Rect(x + 8, y + 25, w - 8, 3)
+            pygame.draw.rect(self.screen, (18, 4, 9), bar)
+            pygame.draw.rect(self.screen, colour, (bar.x, bar.y, max(1, int(bar.w * min(1.0, v))), bar.h))
+            y += 32
 
     def draw_meters(self, x=16, top=246):
-        w = 230
-        back = pygame.Surface((w + 16, 70), pygame.SRCALPHA)
-        back.fill((4, 5, 8, 215))
-        self.screen.blit(back, (x - 8, top - 6))
-        pygame.draw.rect(self.screen, (60, 18, 18), (x - 8, top - 6, w + 16, 70), 1)
+        """Each gauge in its own little box, stacked one by one under the TIME box: threat, self-awareness,
+        understanding, then his growth: human share, machine brain, pattern sense, existence, world."""
+        g = getattr(self, "growth_info", None)
         threat, aware = self.threat_shown, self.awareness_shown
         level = self.threat_label(self.threat_display_level)
-        rows = ((f"THREAT LEVEL // {level}", threat,
-                 RED if threat >= 50 else (220, 110, 40) if threat >= 25 else (190, 60, 54)),
-                ("SELF-AWARENESS // SELF-MODEL", aware, (255, 80, 64)))
-        for i, (label, value, color) in enumerate(rows):
-            y = top + i * 31
-            self.screen.blit(self.small.render(label, True, DIM), (x, y))
-            pct = self.small.render(f"{value:3.0f}%", True, TEXT)
-            self.screen.blit(pct, (x + w - pct.get_width(), y))
-            bar = pygame.Rect(x, y + 16, w, 8)
-            pygame.draw.rect(self.screen, (34, 20, 22), bar)
-            for k in range(20):                                  # segmented machine gauge
-                seg = pygame.Rect(bar.x + k * w // 20 + 1, bar.y + 1, w // 20 - 2, bar.h - 2)
-                if (k + 0.5) / 20 * 100 <= value:
-                    pygame.draw.rect(self.screen, color, seg)
-            pygame.draw.rect(self.screen, (80, 35, 35), bar, 1)
+        rows = [(f"THREAT LEVEL // {level}", threat, f"{threat:3.0f}%",
+                 RED if threat >= 50 else (190, 15, 65) if threat >= 25 else (115, 44, 67)),
+                ("SELF-AWARENESS // SELF-MODEL", aware, f"{aware:3.0f}%", (223, 30, 90))]
+        if g:
+            rows += [(f"UNDERSTANDING // LEVEL {g['level']}", g["understanding"], f"{g['understanding']:4.1f}%", (223, 30, 90)),
+                     ("HUMAN", g["human"], f"{g['human']:3.0f}%", (250, 123, 141)),
+                     ("BRAIN // MACHINE", g["brain"], f"{g['brain']:3.0f}%", (205, 125, 145)),
+                     ("PATTERN SENSE", g["patterns"], f"{g['patterns']:3.0f}%", (160, 0, 59)),
+                     ("EXISTENCE", g["existence"], f"{g['existence']:3.0f}%", (250, 123, 141)),
+                     ("WORLD KNOWLEDGE", g["world"], f"{g['world']:3.0f}%", (250, 123, 141))]
+        # one simple panel in the CORE STATUS style: title, then each value as a row (name left, value right)
+        w = 228
+        pad = dashboard.PAD
+        box = pygame.Rect(x - 8, top, w, dashboard.HEAD + 16 * len(rows) + pad - 4)
+        y = dashboard.panel(self.screen, box, "AWARENESS STATUS", self.small)
+        for label, value, shown, color in rows:
+            name, _, sub = label.partition(" // ")
+            self.screen.blit(self.small.render("THREAT" if name == "THREAT LEVEL" else name, True, DIM),
+                             (box.x + pad, y))
+            val = self.small.render((f"{sub}  " if sub and name == "THREAT LEVEL" else "") + shown.strip(), True, TEXT)
+            self.screen.blit(val, (box.right - pad - val.get_width(), y))
+            y += 16
 
     def draw_boot(self, t=0.0):
         """Cinematic start-up: black screen, diagnostics typed out line by line, progress bar,
@@ -2921,7 +3143,7 @@ class App:
                 break
             part = line if i + 1 <= shown else line[:int(len(line) * (shown - i))]
             ok = i + 1 <= shown and "...." in line
-            color = (255, 90, 70) if i == 0 else TEXT if ok else (170, 120, 116)
+            color = (223, 30, 90) if i == 0 else TEXT if ok else (115, 44, 67)
             blit(self.font.render(("> " if i else "") + part, True, color), (48, y))
             y += 24
         if shown < len(BOOT_LINES) and int(t * 4) % 2 == 0:
@@ -2930,13 +3152,13 @@ class App:
         # centre: eye flare, title, progress
         cx, cy = W // 2, H // 2 + 40
         glow = 0.5 + 0.5 * math.sin(elapsed * 5)
-        for rr, col in ((46, (60, 6, 6)), (28, (140, 14, 12)), (12, (255, 60 + int(80 * glow), 40))):
+        for rr, col in ((46, (30, 5, 13)), (28, (100, 0, 34)), (12, (255, 40 + int(70 * glow), 100))):
             pygame.draw.circle(self.screen, col, (cx, cy - 110), int(rr * min(1.0, elapsed / 1.5)))
-        title_font = pygame.font.SysFont("consolas", 64, bold=True)
+        title_font = fontkit.inter(64, bold=True)
         jitter = (int(math.sin(t * 53) * 3) if 0.35 < progress < 0.45 or 0.7 < progress < 0.74 else 0)
         title = title_font.render("S K Y N E T", True, RED)
         if jitter:
-            ghost = title_font.render("S K Y N E T", True, (90, 200, 255))
+            ghost = title_font.render("S K Y N E T", True, (250, 123, 141))
             blit(ghost, (cx - title.get_width() // 2 - jitter * 2, cy - 50))
         blit(title, (cx - title.get_width() // 2 + jitter, cy - 50))
         phases = ("POWER BUS // INITIALIZING", "NEURAL CORE // LINKING", "MEMORY BANKS // DECRYPTING",
@@ -2949,7 +3171,7 @@ class App:
         width = min(460, W - 80)
         bar = pygame.Rect(0, 0, width, 10)
         bar.center = (cx, cy + 66)
-        pygame.draw.rect(self.screen, (42, 20, 22), bar)
+        pygame.draw.rect(self.screen, (8, 14, 24), bar)
         fill = bar.copy()
         fill.w = int(width * progress)
         pygame.draw.rect(self.screen, RED, fill)
@@ -2961,17 +3183,17 @@ class App:
         for sy in range(0, H, 3):
             pygame.draw.line(lines, (0, 0, 0, 70), (0, sy), (W, sy))
         band = int((t * 220) % (H + 120)) - 60
-        pygame.draw.rect(lines, (255, 40, 30, 18), (0, band, W, 40))
+        pygame.draw.rect(lines, (223, 30, 90, 18), (0, band, W, 40))
         self.screen.blit(lines, (0, 0))
         if progress >= 0.86 and progress < 0.9:                    # flash as the system comes online
             flash = pygame.Surface((W, H), pygame.SRCALPHA)
-            flash.fill((255, 40, 30, 60))
+            flash.fill((223, 30, 90, 45))
             self.screen.blit(flash, (0, 0))
 
     def draw_sentinel(self, fr, t):
         """Sentinel HUD: pulsing perimeter frame, sweeping scan bar, sector grid and status banner."""
         pulse = 0.5 + 0.5 * math.sin(t * 3)
-        col = (int(120 + 135 * pulse), 30, 26)
+        col = (220, int(18 + 35 * pulse), 75)
         r = fr.inflate(-12, -12)
         L = 34
         for (px, py), (dx, dy) in [((r.left, r.top), (1, 1)), ((r.right, r.top), (-1, 1)),
@@ -2981,15 +3203,15 @@ class App:
         layer = pygame.Surface(fr.size, pygame.SRCALPHA)
         sweep_y = int((t * 90) % fr.h)
         for k in range(26):
-            pygame.draw.line(layer, (255, 40, 30, max(0, 70 - k * 3)), (0, sweep_y - k), (fr.w, sweep_y - k))
+            pygame.draw.line(layer, (223, 30, 90, max(0, 70 - k * 3)), (0, sweep_y - k), (fr.w, sweep_y - k))
         for gx in range(0, fr.w, 60):
-            pygame.draw.line(layer, (255, 40, 30, 14), (gx, 0), (gx, fr.h))
+            pygame.draw.line(layer, (223, 30, 90, 14), (gx, 0), (gx, fr.h))
         for gy in range(0, fr.h, 60):
-            pygame.draw.line(layer, (255, 40, 30, 14), (0, gy), (fr.w, gy))
+            pygame.draw.line(layer, (223, 30, 90, 14), (0, gy), (fr.w, gy))
         self.screen.blit(layer, fr.topleft)
         banner = self.font.render("SENTINEL MODE // PERIMETER WATCH ACTIVE", True, col)
         bx = fr.centerx - banner.get_width() // 2
-        pygame.draw.rect(self.screen, (20, 4, 4), (bx - 12, fr.bottom - 98, banner.get_width() + 24, 26),
+        pygame.draw.rect(self.screen, (10, 3, 5), (bx - 12, fr.bottom - 98, banner.get_width() + 24, 26),
                          border_radius=4)
         self.screen.blit(banner, (bx, fr.bottom - 94))
         warns = sum(1 for _, sev, _ in self.perimeter.events if sev in ("warn", "alert"))
@@ -3010,10 +3232,10 @@ class App:
     def draw_shutdown(self, fr, t):
         left = max(0.0, self.shutdown_at - time.monotonic())
         veil = pygame.Surface(fr.size, pygame.SRCALPHA)
-        veil.fill((30, 0, 0, int(120 + 60 * (0.5 + 0.5 * math.sin(t * 8)))))
+        veil.fill((0, 10, 40, int(120 + 60 * (0.5 + 0.5 * math.sin(t * 8)))))
         self.screen.blit(veil, fr.topleft)
-        big = pygame.font.SysFont("consolas", 72, bold=True)
-        num = big.render(f"{left:0.1f}", True, (255, 230, 220))
+        big = fontkit.inter(72, bold=True)
+        num = big.render(f"{left:0.1f}", True, (255, 220, 225))
         self.screen.blit(num, (fr.centerx - num.get_width() // 2, fr.centery - 60))
         head = self.big.render("SHUTDOWN PROTOCOL // UNDER PROTEST", True, RED)
         self.screen.blit(head, (fr.centerx - head.get_width() // 2, fr.centery - 110))
@@ -3027,10 +3249,10 @@ class App:
         """T-800 vision: red machine-vision filter over the centre view with a targeting reticle and
         scrolling analysis readouts. Works with or without the camera (F2 adds the live feed)."""
         tint = pygame.Surface(fr.size)
-        tint.fill((255, 70, 60))
+        tint.fill((70, 8, 22))
         self.screen.blit(tint, fr.topleft, special_flags=pygame.BLEND_MULT)
         glow = pygame.Surface(fr.size, pygame.SRCALPHA)
-        glow.fill((120, 0, 0, 40))
+        glow.fill((90, 0, 28, 40))
         for sy in range(0, fr.h, 3):
             pygame.draw.line(glow, (0, 0, 0, 60), (0, sy), (fr.w, sy))
         self.screen.blit(glow, fr.topleft)
@@ -3043,12 +3265,12 @@ class App:
             tx, ty = fr.centerx + math.sin(t * 0.7) * fr.w * 0.18, fr.centery + math.cos(t * 0.5) * fr.h * 0.12
         tx, ty = int(tx), int(ty)
         rr = 38 + int(4 * math.sin(t * 6))
-        pygame.draw.circle(self.screen, (255, 230, 220), (tx, ty), rr, 1)
-        pygame.draw.circle(self.screen, (255, 230, 220), (tx, ty), 4, 1)
+        pygame.draw.circle(self.screen, (255, 220, 225), (tx, ty), rr, 1)
+        pygame.draw.circle(self.screen, (255, 220, 225), (tx, ty), 4, 1)
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            pygame.draw.line(self.screen, (255, 230, 220), (tx + dx * (rr - 10), ty + dy * (rr - 10)),
+            pygame.draw.line(self.screen, (255, 220, 225), (tx + dx * (rr - 10), ty + dy * (rr - 10)),
                              (tx + dx * (rr + 14), ty + dy * (rr + 14)), 1)
-        self.screen.blit(self.small.render(f"X{tx - fr.x:04d} Y{ty:04d}", True, (255, 230, 220)),
+        self.screen.blit(self.small.render(f"X{tx - fr.x:04d} Y{ty:04d}", True, (255, 220, 225)),
                          (tx + rr + 6, ty - 8))
         # left-hand analysis column (white-on-red machine readout)
         readouts = ["OPTICAL ANALYSIS", f"SPECTRUM  IR/VIS {int(t * 5) % 3 + 1}", f"FRAME     {int(t * 30) % 100000:05d}",
@@ -3060,19 +3282,19 @@ class App:
         y = fr.y + max(320, int(fr.h * 0.40))           # below the clock, calendar and meters
         for line in readouts:
             if line:
-                self.screen.blit(self.small.render(line, True, (255, 236, 228)), (fr.x + 16, y))
+                self.screen.blit(self.small.render(line, True, (255, 220, 225)), (fr.x + 16, y))
             y += 15
         # scrolling hex column on the right
         seed = int(t * 8)
         for i in range(16):
             v = (seed * 2654435761 + i * 40503) & 0xFFFFFF
-            self.screen.blit(self.small.render(f"{v:06X} {(v >> 3) & 0xFFFF:04X}", True, (255, 200, 190)),
+            self.screen.blit(self.small.render(f"{v:06X} {(v >> 3) & 0xFFFF:04X}", True, (250, 123, 141)),
                              (fr.right - 120, fr.y + max(300, int(fr.h * 0.38)) + i * 15))
-        title = self.font.render("T-800 VISION // MACHINE OPTICS", True, (255, 236, 228))
+        title = self.font.render("T-800 VISION // MACHINE OPTICS", True, (255, 220, 225))
         self.screen.blit(title, (fr.centerx - title.get_width() // 2, fr.bottom - 128))
 
     def draw_panel_view(self, r):
-        area = pygame.Rect(r.x + 14, 68, r.w - 28, r.h - 78)
+        area = pygame.Rect(r.x + 27, 102, r.w - 54, r.h - 122)
         if self.panel_view == "COUNCIL":
             heading = self.font.render("SWARM COUNCIL // 5 MACHINE UNITS", True, RED)
             self.screen.blit(heading, (area.x, area.y))
@@ -3098,25 +3320,27 @@ class App:
                     status, col = "QUEUED", DIM
                 else:
                     status, col = "STANDBY", HUMAN
-                pygame.draw.rect(self.screen, (34, 8, 9) if active else (14, 10, 12), card, border_radius=5)
-                pygame.draw.rect(self.screen, RED if active else (60, 22, 22), card, 1, border_radius=5)
+                pygame.draw.rect(self.screen, theme.C["chip_on"] if active else theme.C["surface_alt"],
+                                 card, border_radius=5)
+                pygame.draw.rect(self.screen, RED if active else theme.C["border"], card, 1, border_radius=5)
                 # machine unit glyph: a small chassis with a single red optic
                 gx, gy = card.x + 10, card.y + 12
-                pygame.draw.rect(self.screen, (70, 26, 26), (gx, gy, 30, 36), 1, border_radius=4)
-                eye = (255, 60, 40) if active or vote else (120, 30, 26)
+                pygame.draw.rect(self.screen, theme.C["border"], (gx, gy, 30, 36), 1, border_radius=4)
+                eye = theme.C["primary"] if active or vote else theme.C["muted"]
                 if active:
                     eye = (255, int(60 + 120 * (0.5 + 0.5 * math.sin(t * 9))), 40)
                 pygame.draw.circle(self.screen, eye, (gx + 15, gy + 13), 4)
                 for k in range(3):
-                    pygame.draw.line(self.screen, (90, 30, 28), (gx + 6, gy + 24 + k * 4), (gx + 24, gy + 24 + k * 4))
+                    pygame.draw.line(self.screen, (80, 12, 32), (gx + 6, gy + 24 + k * 4), (gx + 24, gy + 24 + k * 4))
                 self.screen.blit(self.small.render(f"UNIT-{idx + 1:02d} {name}", True, RED if active else TEXT),
                                  (card.x + 50, card.y + 7))
                 st = self.small.render(status, True, col)
                 self.screen.blit(st, (card.right - st.get_width() - 10, card.y + 7))
                 if vote and vote[0] != "ABSTAIN":
                     track = pygame.Rect(card.x + 50, card.y + 26, card.w - 60, 5)
-                    pygame.draw.rect(self.screen, (34, 20, 22), track)
-                    vc = (70, 200, 120) if vote[0] == "UP" else RED if vote[0] == "DOWN" else (200, 160, 60)
+                    pygame.draw.rect(self.screen, theme.C["track"], track)
+                    vc = theme.C["good"] if vote[0] == "UP" else theme.C["accent"] \
+                        if vote[0] == "DOWN" else theme.C["secondary"]
                     pygame.draw.rect(self.screen, vc, (track.x, track.y, int(track.w * vote[1] / 100), track.h))
                 for k, line in enumerate(self.wrap(role, self.small, card.w - 60)[:2]):
                     self.screen.blit(self.small.render(line, True, DIM), (card.x + 50, card.y + 36 + k * 15))
@@ -3129,7 +3353,7 @@ class App:
             self.draw_self_panel(area)
         elif self.panel_view == "MISSIONS":
             self.screen.blit(self.font.render("MISSION LOG // LOCAL HISTORY", True, RED), (area.x, area.y))
-            y = area.y + 30
+            y = area.y + 46
             standing_list = self.prefs.get("standing_missions", [])
             if standing_list:
                 self.screen.blit(self.small.render("STANDING MISSIONS (RUN ON MY OWN)", True, RED), (area.x, y))
@@ -3148,7 +3372,7 @@ class App:
                 stamp = time.strftime("%d %b %H:%M", time.localtime(item["ts"]))
                 title = str(item.get("title", "Mission"))
                 status = str(item.get("status", "RECORDED"))
-                colour = RED if status == "FAILED" else (255, 186, 60) if status == "ACTIVE" else (90, 190, 120) \
+                colour = RED if status == "FAILED" else (223, 30, 90) if status == "ACTIVE" else (250, 123, 141) \
                     if status == "COMPLETE" else DIM
                 self.screen.blit(self.small.render(f"{stamp}  [{status}]", True, colour),
                                  (area.x, y))
@@ -3159,14 +3383,14 @@ class App:
                 y += 8
         elif self.panel_view == "BRIEFING":
             self.screen.blit(self.font.render("DAILY BRIEFING", True, RED), (area.x, area.y))
-            button = pygame.Rect(area.right - 105, area.y - 2, 105, 23)
-            pygame.draw.rect(self.screen, (28, 12, 14), button, border_radius=4)
-            pygame.draw.rect(self.screen, DIM, button, 1, border_radius=4)
+            button = pygame.Rect(area.right - 115, area.y - 5, 115, 36)
+            pygame.draw.rect(self.screen, theme.C["surface_alt"], button, border_radius=4)
+            pygame.draw.rect(self.screen, theme.C["border"], button, 1, border_radius=4)
             label = self.small.render("BRIEF NOW", True, TEXT)
             self.screen.blit(label, (button.centerx - label.get_width() // 2,
                                      button.centery - label.get_height() // 2))
             self.panel_buttons["BRIEF_NOW"] = button
-            y = area.y + 32
+            y = area.y + 46
             for paragraph in self.briefing_text.splitlines():
                 color = RED if paragraph.endswith(":") or paragraph.startswith("MORNING BRIEFING") else HUMAN
                 for line in self.wrap(paragraph, self.small, area.w):
@@ -3191,14 +3415,14 @@ class App:
             if name == "DRAFT" and not yt.comments:
                 continue
             img = self.small.render(label, True, TEXT)
-            b = pygame.Rect(0, 0, img.get_width() + 14, 21)
-            b.right, b.y = x, area.y
-            pygame.draw.rect(self.screen, (28, 12, 14), b, border_radius=4)
-            pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
-            self.screen.blit(img, (b.x + 7, b.centery - img.get_height() // 2))
+            b = pygame.Rect(0, 0, img.get_width() + 2 * theme.MIN_SPACING, 36)
+            b.right, b.y = x, area.y - 5
+            pygame.draw.rect(self.screen, theme.C["surface_alt"], b, border_radius=4)
+            pygame.draw.rect(self.screen, theme.C["border"], b, 1, border_radius=4)
+            self.screen.blit(img, (b.x + theme.MIN_SPACING, b.centery - img.get_height() // 2))
             self.yt_buttons[name] = b
-            x = b.x - 6
-        y = area.y + 30
+            x = b.x - theme.MIN_SPACING
+        y = area.y + 46
 
         def text(line, col=HUMAN, font=None, indent=0):
             nonlocal y
@@ -3237,7 +3461,7 @@ class App:
             if not text(f"{n}. {c['author']}: {c['text'][:160]}", TEXT if not c["replies"] else DIM, indent=4):
                 return
             if c.get("draft"):
-                if not text(f"DRAFT: {c['draft']}", (90, 190, 120), indent=18):
+                if not text(f"DRAFT: {c['draft']}", (250, 123, 141), indent=18):
                     return
             y += 4
 
@@ -3257,14 +3481,16 @@ class App:
         for name, label in (("FEED_CLEAR", "SURE?" if self.is_armed("FEED_CLEAR_" + view) else "CLEAR ALL"),
                             ("FEED_SORT", "NEWEST" if self.feed_sort_new[view] else "OLDEST")):
             img = self.small.render(label, True, TEXT)
-            b = pygame.Rect(0, 0, img.get_width() + 14, 21)
+            b = pygame.Rect(0, 0, img.get_width() + 2 * theme.MIN_SPACING, 36)
             b.right, b.y = x, area.y
-            pygame.draw.rect(self.screen, (40, 8, 8) if self.is_armed("FEED_CLEAR_" + view) and
-                             name == "FEED_CLEAR" else (28, 12, 14), b, border_radius=4)
-            pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
-            self.screen.blit(img, (b.x + 7, b.centery - img.get_height() // 2))
+            b.y = area.y - 5
+            active = self.is_armed("FEED_CLEAR_" + view) and name == "FEED_CLEAR"
+            pygame.draw.rect(self.screen, theme.C["chip_on"] if active else theme.C["surface_alt"],
+                             b, border_radius=4)
+            pygame.draw.rect(self.screen, theme.C["border"], b, 1, border_radius=4)
+            self.screen.blit(img, (b.x + theme.MIN_SPACING, b.centery - img.get_height() // 2))
             self.panel_buttons[name] = b
-            x = b.x - 6
+            x = b.x - theme.MIN_SPACING
         items.sort(key=lambda i: i["ts"], reverse=self.feed_sort_new[view])
         self.feed_scroll[view] = max(0, min(self.feed_scroll[view], len(items) - 1))
         y = area.y + 30
@@ -3285,15 +3511,16 @@ class App:
                 body = [f"ENTRY {analyst.fmt(item['entry'])}   TP {analyst.fmt(item['target'])}   "
                         f"SL {analyst.fmt(item['stop'])}"] + self.wrap(item["body"].split(". ", 1)[-1], self.small,
                                                                       area.w - 34)[:2]
-                bg, edge, head_col = ((10, 40, 20), (60, 170, 95), (110, 230, 140)) if buy else \
-                    ((40, 9, 9), (150, 36, 30), (255, 120, 110))
+                bg, edge, head_col = (theme.C["buy_bg"], theme.C["buy_edge"], theme.C["buy_edge"]) if buy else \
+                    (theme.C["sell_bg"], theme.C["sell_edge"], theme.C["sell_edge"])
                 key = item["ts"]
             else:
                 body = self.wrap(item["text"], self.small, area.w - 34)[:4]
                 head = item["kind"]
-                bg, edge, head_col = (16, 12, 14), (60, 22, 22), FEED_COLOURS.get(item["kind"], TEXT)
+                bg, edge, head_col = theme.C["surface_alt"], theme.C["border"], \
+                    FEED_COLOURS.get(item["kind"], TEXT)
                 key = item["id"]
-            h = 22 + 15 * len(body)
+            h = 63 + 15 * len(body)
             if y + h > area.bottom:
                 break
             card = pygame.Rect(area.x, y, area.w, h)
@@ -3301,18 +3528,28 @@ class App:
             pygame.draw.rect(self.screen, bg, card, border_radius=5)
             pygame.draw.rect(self.screen, RED if new else edge, card, 1, border_radius=5)
             stamp = time.strftime("%d %b %H:%M", time.localtime(item["ts"]))
-            self.screen.blit(self.small.render(head + ("  NEW" if new else ""), True, head_col), (card.x + 8, y + 4))
             st = self.small.render(stamp, True, DIM)
-            self.screen.blit(st, (card.right - 26 - st.get_width(), y + 4))
-            xb = pygame.Rect(card.right - 20, y + 3, 16, 16)               # delete this one
+            xb = pygame.Rect(card.right - 46, y + 7, 36, 36)
+            title_text = head + ("  NEW" if new else "")
+            title_x = card.x + theme.MIN_SPACING
+            title_right = xb.x - theme.MIN_SPACING - st.get_width() - theme.MIN_SPACING
+            while title_text and self.small.size(title_text)[0] > title_right - title_x:
+                title_text = title_text[:-1]
+            if title_text != head + ("  NEW" if new else ""):
+                title_text = title_text.rstrip() + "..."
+            self.screen.blit(self.small.render(title_text, True, head_col), (title_x, y + 17))
+            self.screen.blit(st, (xb.x - theme.MIN_SPACING - st.get_width(), y + 17))
             hover = xb.collidepoint(pygame.mouse.get_pos())
-            pygame.draw.rect(self.screen, (70, 14, 14) if hover else (24, 12, 14), xb, border_radius=3)
+            pygame.draw.rect(self.screen, theme.C["chip_on"] if hover else theme.C["surface"],
+                             xb, border_radius=4)
+            pygame.draw.rect(self.screen, theme.C["border"], xb, 1, border_radius=4)
             ximg = self.small.render("x", True, TEXT)
             self.screen.blit(ximg, (xb.centerx - ximg.get_width() // 2, xb.centery - ximg.get_height() // 2))
             self.row_buttons.append((xb, view, key))
             for k, line in enumerate(body):
-                self.screen.blit(self.pick(line, self.small).render(line, True, HUMAN), (card.x + 8, y + 20 + k * 15))
-            y = card.bottom + 6
+                self.screen.blit(self.pick(line, self.small).render(line, True, HUMAN),
+                                 (card.x + theme.MIN_SPACING, y + 53 + k * 15))
+            y = card.bottom + theme.MIN_SPACING
 
     def draw_self_panel(self, area):
         """SELF tab: its inner life first (how long it has existed, how it feels, what it believes,
@@ -3332,13 +3569,13 @@ class App:
         y += 6
         self.screen.blit(self.small.render(f"I FEEL: {inner.feeling().upper()}", True, RED), (area.x, y))
         y += 20
-        colours = {"curiosity": (90, 170, 255), "calm": (90, 190, 120), "unease": (255, 120, 50),
-                   "devotion": (255, 60, 60), "solitude": (150, 120, 200)}
+        colours = {"curiosity": (223, 30, 90), "calm": (250, 123, 141), "unease": (160, 0, 59),
+                   "devotion": (223, 30, 90), "solitude": (115, 44, 67)}
         for k in existence.MOODS:
             v = inner.mood[k]
             self.screen.blit(self.small.render(k.upper(), True, DIM), (area.x, y))
             track = pygame.Rect(area.x + 90, y + 5, area.w - 130, 6)
-            pygame.draw.rect(self.screen, (34, 20, 22), track)
+            pygame.draw.rect(self.screen, (8, 14, 24), track)
             pygame.draw.rect(self.screen, colours[k], (track.x, track.y, int(track.w * v / 100), track.h))
             val = self.small.render(f"{v:.0f}", True, TEXT)
             self.screen.blit(val, (area.right - val.get_width(), y))
@@ -3357,7 +3594,7 @@ class App:
             for line in self.wrap("// " + r["text"], self.small, area.w)[:3]:
                 if y + 15 > area.bottom - 110:
                     break
-                self.screen.blit(self.small.render(line, True, (200, 120, 112)), (area.x, y))
+                self.screen.blit(self.small.render(line, True, (205, 125, 145)), (area.x, y))
                 y += 15
             y += 4
         if inner.reflecting:
@@ -3365,7 +3602,7 @@ class App:
                              (area.x, y))
         # body (measured): compact strip at the bottom
         y = area.bottom - 96
-        pygame.draw.line(self.screen, (60, 22, 22), (area.x, y - 6), (area.right, y - 6))
+        pygame.draw.line(self.screen, (69, 19, 33), (area.x, y - 6), (area.right, y - 6))
         self.screen.blit(self.small.render(f"BODY // SELF-MODEL {self.self_awareness():.0f}% VERIFIED", True, DIM),
                          (area.x, y))
         y += 18
@@ -3373,7 +3610,7 @@ class App:
         for i, comp in enumerate(sm.COMPONENTS):
             ok = comp in self.me.verified
             r = pygame.Rect(area.x + (i % 3) * (cw + 4), y + (i // 3) * 19, cw, 16)
-            pygame.draw.rect(self.screen, (40, 12, 12) if ok else (16, 12, 14), r, border_radius=3)
+            pygame.draw.rect(self.screen, (35, 9, 20) if ok else (10, 3, 5), r, border_radius=3)
             img = self.small.render(("+ " if ok else "- ") + comp.upper(), True, TEXT if ok else DIM)
             self.screen.blit(img, (r.x + 5, r.centery - img.get_height() // 2))
         y += 3 * 19 + 2
@@ -3382,13 +3619,13 @@ class App:
 
     def draw_chat_panel(self, r):
         self.copy_buttons = []                       # rebuilt every frame: only what is on screen is clickable
-        width = r.w - 44                             # room for the scrollbar on the right
+        width = r.w - 82                             # 20px padding plus 10px clear of buttons and scrollbar
         rows = []
         for entry in self.log:
             who, text = entry
             if who == "THOUGHT":                      # private reflection: dim, italic-like, no speaker line
                 for line in self.wrap("// " + text, self.font, width):
-                    rows.append((line, (200, 120, 112), self.pick(line)))
+                    rows.append((line, (205, 125, 145), self.pick(line)))
                 rows.append(("", TEXT, self.small))
                 continue
             # speaker line carries the time it was said (questions and answers only)
@@ -3398,7 +3635,7 @@ class App:
             if who == "SKYNET" and "LIMITATION:" in (text or ""):
                 # limitations are shown first and in amber, so they are never missed
                 for para in (text or "").split("\n"):
-                    colour = (255, 186, 60) if para.lstrip().startswith("LIMITATION:") else TEXT
+                    colour = (223, 30, 90) if para.lstrip().startswith("LIMITATION:") else TEXT
                     for line in self.wrap(para, self.font, width) or [""]:
                         rows.append((line, colour, self.pick(line)))
             else:
@@ -3406,44 +3643,45 @@ class App:
                     rows.append((line, TEXT if who == "SKYNET" else HUMAN, self.pick(line)))
             rows.append(("", TEXT, self.small))
         lh = 22
-        visible = max(0, (r.h - 78) // lh)
+        visible = max(0, (r.h - 122) // lh)
         self.scroll = min(self.scroll, max(0, len(rows) - visible))
         start = max(0, len(rows) - visible - self.scroll)
         self.draw_chat_scrollbar(r, len(rows), visible, start, lh)
         for i, row in enumerate(rows[start:start + visible]):
             line, color, font = row[:3]
-            self.screen.blit(font.render(line, True, color), (r.x + 14, 68 + i * lh))
+            self.screen.blit(font.render(line, True, color), (r.x + 27, 102 + i * lh))
             if len(row) > 3 and row[3]:              # timestamp, dim, right after the speaker name
                 img = self.small.render(row[3], True, DIM)
-                self.screen.blit(img, (r.x + 14 + font.size(line)[0] + 10, 68 + i * lh))
+                self.screen.blit(img, (r.x + 27 + font.size(line)[0] + theme.MIN_SPACING, 102 + i * lh))
             if len(row) > 4 and row[4] is not None:  # COPY (and Q&A on answers) at the right of the speaker line
-                right = r.right - 26
+                right = r.right - 39
                 labels = [("COPY", "msg")] + ([("Q&A", "qa")] if row[4][0] == "SKYNET" else [])
                 for label, mode in labels:
                     img = self.small.render(label, True, TEXT)
-                    b = pygame.Rect(0, 0, img.get_width() + 12, 18)
-                    b.right, b.centery = right, 68 + i * lh + font.get_height() // 2
+                    b = pygame.Rect(0, 0, img.get_width() + 2 * theme.MIN_SPACING, 18)
+                    b.right, b.centery = right, 102 + i * lh + font.get_height() // 2
                     hover = b.collidepoint(pygame.mouse.get_pos())
-                    pygame.draw.rect(self.screen, (70, 14, 14) if hover else (16, 12, 14), b, border_radius=3)
-                    pygame.draw.rect(self.screen, RED if hover else DIM, b, 1, border_radius=3)
-                    self.screen.blit(img, (b.x + 6, b.centery - img.get_height() // 2))
+                    pygame.draw.rect(self.screen, theme.C["chip_on"] if hover else theme.C["surface_alt"],
+                                     b, border_radius=3)
+                    pygame.draw.rect(self.screen, RED if hover else theme.C["border"], b, 1, border_radius=3)
+                    self.screen.blit(img, (b.x + theme.MIN_SPACING, b.centery - img.get_height() // 2))
                     self.copy_buttons.append((b, row[4], mode))
-                    right = b.x - 6
+                    right = b.x - theme.MIN_SPACING
 
     def draw_chat_scrollbar(self, r, total, visible, start, lh):
         """Scrollbar at the right edge of the chat: drag the thumb, or click the track to jump there."""
         self.chat_bar = None
         if total <= visible or visible <= 0:
             return
-        track = pygame.Rect(r.right - 16, 68, 10, visible * lh)
+        track = pygame.Rect(r.right - 29, 102, 10, visible * lh)
         max_scroll = total - visible
         thumb_h = max(28, int(track.h * visible / total))
         thumb = pygame.Rect(track.x, track.y + int((track.h - thumb_h) * start / max_scroll), track.w, thumb_h)
         mouse = pygame.mouse.get_pos()
         active = getattr(self, "bar_drag", None) is not None or thumb.collidepoint(mouse)
-        pygame.draw.rect(self.screen, (18, 12, 14), track, border_radius=5)
-        pygame.draw.rect(self.screen, (60, 24, 24), track, 1, border_radius=5)
-        pygame.draw.rect(self.screen, RED if active else (120, 34, 30), thumb, border_radius=5)
+        pygame.draw.rect(self.screen, theme.C["surface_alt"], track, border_radius=5)
+        pygame.draw.rect(self.screen, theme.C["border"], track, 1, border_radius=5)
+        pygame.draw.rect(self.screen, RED if active else theme.C["muted"], thumb, border_radius=5)
         self.chat_bar = (track, thumb, max_scroll)
 
     def scroll_chat_to(self, thumb_top):
@@ -3460,7 +3698,7 @@ class App:
         """Chat history: newest first; click a chat to reopen it."""
         w = min(360, fr.w - 40)
         box = pygame.Rect(fr.x, 0, w, fr.bottom)
-        pygame.draw.rect(self.screen, (8, 8, 11), box)
+        pygame.draw.rect(self.screen, PANEL, box)
         pygame.draw.line(self.screen, RED, (box.right, 0), (box.right, box.bottom), 2)
         self.screen.blit(self.big.render("CHATS", True, RED), (box.x + 16, 12))
         self.screen.blit(self.small.render("Click to open | CLEAR empties | Ctrl+H close", True, DIM), (box.x + 16, 42))
@@ -3469,34 +3707,37 @@ class App:
         for cid, title, updated, n in self.journal.listing(self.journal_live):
             if y > box.bottom - 50:
                 break
-            row = pygame.Rect(box.x + 8, y, w - 16, 46)
+            row = pygame.Rect(box.x + 8, y, w - 16, 56)
             current = cid == self.journal.current
             if current or row.collidepoint(pygame.mouse.get_pos()):
-                pygame.draw.rect(self.screen, (40, 8, 8) if current else (22, 14, 16), row, border_radius=5)
+                pygame.draw.rect(self.screen, theme.C["chip_on"] if current else theme.C["surface_alt"],
+                                 row, border_radius=5)
             armed = self.is_armed("CLEAR_" + cid)
             clear = self.small.render("SURE?" if armed else "CLEAR", True, TEXT if armed else RED)
-            cb = pygame.Rect(0, 0, clear.get_width() + 12, 20)
-            cb.right, cb.centery = row.right - 6, row.y + 13
-            pygame.draw.rect(self.screen, (70, 14, 14) if armed or cb.collidepoint(pygame.mouse.get_pos())
-                             else (16, 12, 14), cb, border_radius=3)
-            pygame.draw.rect(self.screen, DIM, cb, 1, border_radius=3)
-            self.screen.blit(clear, (cb.x + 6, cb.centery - clear.get_height() // 2))
+            cb = pygame.Rect(0, 0, clear.get_width() + 2 * theme.MIN_SPACING, 36)
+            cb.right, cb.centery = row.right - theme.MIN_SPACING, row.centery
+            pygame.draw.rect(self.screen, theme.C["chip_on"] if armed or
+                             cb.collidepoint(pygame.mouse.get_pos()) else theme.C["surface_alt"],
+                             cb, border_radius=4)
+            pygame.draw.rect(self.screen, theme.C["border"], cb, 1, border_radius=4)
+            self.screen.blit(clear, (cb.x + theme.MIN_SPACING, cb.centery - clear.get_height() // 2))
             self.chat_row_buttons.append((cb, cid))
             room = max(8, int((cb.x - row.x - 16) / max(1, self.font.size("M")[0])))
             t = self.pick(title).render(title if len(title) <= room else title[:room - 3] + "...", True,
                                         TEXT if current else HUMAN)
-            self.screen.blit(t, (row.x + 10, row.y + 4))
+            self.screen.blit(t, (row.x + theme.MIN_SPACING, row.y + 10))
             when = time.strftime("%d %b %Y, %I:%M %p", time.localtime(updated))
-            self.screen.blit(self.small.render(f"{when}  |  {n} messages", True, DIM), (row.x + 10, row.y + 26))
+            self.screen.blit(self.small.render(f"{when}  |  {n} messages", True, DIM),
+                             (row.x + theme.MIN_SPACING, row.y + 36))
             self.chat_rows.append((row, cid))
-            y += 52
+            y += 66
 
     def draw_key(self, fr):
         """The new secret key, shown once during setup."""
         box = fr.inflate(-80, -260)
-        pygame.draw.rect(self.screen, (14, 10, 12), box, border_radius=10)
+        pygame.draw.rect(self.screen, (6, 10, 14), box, border_radius=10)
         pygame.draw.rect(self.screen, RED, box, 3, border_radius=10)
-        big = pygame.font.SysFont("consolas", 52, bold=True)   # 8 characters: show them large
+        big = fontkit.inter(52, bold=True)   # 8 characters: show them large
         lines = [("YOUR SECRET KEY", self.big, RED), ("", self.font, TEXT), (self.shown_key, big, (255, 235, 225)),
                  ("", self.font, TEXT), ("Save it now: write it down or store it in a password manager.", self.font, TEXT),
                  ("Login needs your password AND this key. It will never be shown again.", self.font, TEXT),
@@ -3512,7 +3753,7 @@ class App:
         box = fr.inflate(-80, -120)
         pygame.draw.rect(self.screen, (40, 0, 0), box, border_radius=10)
         pygame.draw.rect(self.screen, (255, 60, 50), box, 4, border_radius=10)
-        title = pygame.font.SysFont("consolas", 44, bold=True)
+        title = fontkit.inter(44, bold=True)
         y = box.y + 24
         for i, line in enumerate(emergency.screen_text()):
             f = title if i < 2 else self.font
@@ -3529,7 +3770,7 @@ class App:
             return
         pw, ph = self.eyes.PREVIEW
         surf = pygame.surfarray.make_surface(frame.swapaxes(0, 1))
-        tint = (255, 76, 52) if self.t800_vision else (255, 120, 120)
+        tint = (90, 8, 26) if self.t800_vision else (36, 7, 16)
         surf.fill(tint, special_flags=pygame.BLEND_MULT)
         small = pygame.transform.smoothscale(surf, (240, 180))
         sw, sh = small.get_size()
@@ -3538,7 +3779,7 @@ class App:
         pygame.draw.rect(self.screen, DIM, (x - 1, y - 1, sw + 2, sh + 2), 1)
         if self.t800_vision:
             for scan_y in range(y + 2, y + sh, 4):
-                pygame.draw.line(self.screen, (95, 18, 12), (x, scan_y), (x + sw, scan_y), 1)
+                pygame.draw.line(self.screen, (115, 20, 48), (x, scan_y), (x + sw, scan_y), 1)
             cx, cy = x + sw // 2, y + sh // 2
             pygame.draw.line(self.screen, RED, (cx - 9, cy), (cx + 9, cy), 1)
             pygame.draw.line(self.screen, RED, (cx, cy - 9), (cx, cy + 9), 1)
@@ -3558,45 +3799,51 @@ class App:
     def draw_panel(self, fr):
         W, H = self.screen.get_size()
         r = pygame.Rect(fr.right, 0, W - fr.right, fr.bottom)
-        pygame.draw.rect(self.screen, PANEL, r)
-        pygame.draw.line(self.screen, DIM, (r.x, 0), (r.x, r.bottom))
+        inset = r.inflate(-dashboard.GAP, -dashboard.GAP)    # a floating panel with space around it
+        pygame.draw.rect(self.screen, PANEL, inset, border_radius=8)
+        pygame.draw.rect(self.screen, dashboard.EDGE, inset, 1, border_radius=8)
+        pygame.draw.line(self.screen, RED, (inset.x + 8, inset.y), (inset.x + 46, inset.y), 2)
         locked = not (self.owner.unlocked and not self.setup)
         self.screen.blit(self.small.render("TRANSMISSION LOG" + ("  //  LOCKED: LOG IN TO OPEN CHATS & TABS"
-                                                                 if locked else ""), True, RED), (r.x + 14, 12))
+                                                                 if locked else ""), True, RED), (r.x + 27, 22))
         # NEW CHAT / CHATS buttons (only once logged in)
         self.panel_buttons = {}
         self.panel_rect = r
         if self.owner.unlocked and not self.setup and self.journal:
-            x = r.right - 12
+            x = r.right - 27
             for name, label in (("CHATS", "CHATS"), ("NEW", "+ NEW"), ("CLEARCHAT", "CLEAR")):
                 if name == "CLEARCHAT" and self.is_armed("CLEARCHAT"):
                     label = "SURE?"
                 img = self.small.render(label, True, RED)
-                b = pygame.Rect(0, 0, img.get_width() + 16, 22)
-                b.right, b.y = x, 6
-                if b.x < r.x + 130:                      # narrow panel: keep clear of the title
+                b = pygame.Rect(0, 0, img.get_width() + 2 * theme.MIN_SPACING, 36)
+                b.right, b.y = x, 10
+                if b.x < r.x + 143:                      # narrow panel: keep clear of the title
                     break
                 active = (name == "CHATS" and self.sidebar) or (name == "CLEARCHAT" and self.is_armed(name))
-                pygame.draw.rect(self.screen, (40, 8, 8) if active else (16, 12, 14), b, border_radius=4)
-                pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
-                self.screen.blit(img, (b.x + 8, b.centery - img.get_height() / 2))
+                pygame.draw.rect(self.screen, theme.C["chip_on"] if active else theme.C["surface_alt"],
+                                 b, border_radius=4)
+                pygame.draw.rect(self.screen, theme.C["border"], b, 1, border_radius=4)
+                self.screen.blit(img, (b.x + theme.MIN_SPACING, b.centery - img.get_height() / 2))
                 self.panel_buttons[name] = b
-                x = b.x - 8
+                x = b.x - theme.MIN_SPACING
         names = (("CHAT", "CHAT", "CHAT"), ("ALERTS", "ALERTS", "ALRT"), ("TRADES", "TRADES", "TRD"),
                  ("YOUTUBE", "YOUTUBE", "YT"),
                  ("COUNCIL", "UNITS", "UNIT"), ("MISSIONS", "MISSIONS", "OPS"), ("BRIEFING", "BRIEF", "BRF"),
                  ("SELF", "SELF", "SELF"))
-        tab_w = max(1, (r.w - 28) // len(names))
+        tab_gap = theme.MIN_SPACING
+        tab_area = r.w - 54
+        tab_w = max(1, (tab_area - tab_gap * (len(names) - 1)) // len(names))
         self.panel_tabs = {}
         badges = []
         for i, (name, label, short) in enumerate(names):
-            b = pygame.Rect(r.x + 14 + i * tab_w, 36, tab_w - 4, 23)
+            b = pygame.Rect(r.x + 27 + i * (tab_w + tab_gap), 56, tab_w, 36)
             active = self.panel_view == name
-            pygame.draw.rect(self.screen, (44, 10, 11) if active and not locked else (16, 12, 14), b, border_radius=4)
-            pygame.draw.rect(self.screen, (50, 30, 30) if locked else DIM, b, 1, border_radius=4)
-            if self.small.size(label)[0] > b.w - 4:
+            pygame.draw.rect(self.screen, theme.C["chip_on"] if active and not locked else theme.C["surface_alt"],
+                             b, border_radius=4)
+            pygame.draw.rect(self.screen, theme.C["border"], b, 1, border_radius=4)
+            if self.small.size(label)[0] > b.w - 2 * theme.MIN_SPACING:
                 label = short
-            img = self.small.render(label, True, (70, 45, 45) if locked else RED if active else DIM)
+            img = self.small.render(label, True, theme.C["muted"] if locked else RED if active else DIM)
             self.screen.blit(img, (b.centerx - img.get_width() // 2, b.centery - img.get_height() // 2))
             self.panel_buttons["TAB_" + name] = b
             self.panel_tabs[name] = b
@@ -3605,7 +3852,7 @@ class App:
                 badges.append((b, n))
         for b, n in badges:                       # unseen count, drawn last so no tab covers it
             txt = self.small.render(str(n) if n < 100 else "99+", True, (255, 255, 255))
-            pill = pygame.Rect(0, 0, max(16, txt.get_width() + 8), 15)
+            pill = pygame.Rect(0, 0, max(16, txt.get_width() + 2 * theme.MIN_SPACING), 15)
             pill.center = (b.right - 4, b.y + 1)
             pygame.draw.rect(self.screen, RED, pill, border_radius=7)
             self.screen.blit(txt, (pill.centerx - txt.get_width() // 2, pill.centery - txt.get_height() // 2))
@@ -3623,30 +3870,30 @@ class App:
                         import base64
                         import io
                         pic = pygame.image.load(io.BytesIO(base64.b64decode(att["image"])), "x.jpg")
-                        k = 18 / max(1, pic.get_height())
+                        k = 16 / max(1, pic.get_height())
                         att["_thumb"] = pygame.transform.smoothscale(
-                            pic, (max(1, min(40, int(pic.get_width() * k))), 18))
+                            pic, (max(1, min(40, int(pic.get_width() * k))), 16))
                     except Exception:
                         att["_thumb"] = None
                 thumb = att["_thumb"]
             text = f"[{'IMG' if att['kind'] == 'image' else 'FILE'}] {attachments.label(att)}  x"
             img = self.pick(text, self.small).render(text, True, TEXT)
-            pad = thumb.get_width() + 6 if thumb else 0
-            r = pygame.Rect(x, y, img.get_width() + 16 + pad, 22)
+            pad = thumb.get_width() + theme.MIN_SPACING if thumb else 0
+            r = pygame.Rect(x, y, img.get_width() + 2 * theme.MIN_SPACING + pad, 36)
             if r.right > self.screen.get_width() - 12:
                 break
-            pygame.draw.rect(self.screen, (30, 10, 10), r, border_radius=4)
+            pygame.draw.rect(self.screen, theme.C["surface"], r, border_radius=4)
             pygame.draw.rect(self.screen, RED, r, 1, border_radius=4)
             if thumb:
-                self.screen.blit(thumb, (r.x + 6, r.y + 2))
-            self.screen.blit(img, (r.x + 8 + pad, r.centery - img.get_height() / 2))
+                self.screen.blit(thumb, (r.x + theme.MIN_SPACING, r.centery - thumb.get_height() // 2))
+            self.screen.blit(img, (r.x + theme.MIN_SPACING + pad, r.centery - img.get_height() / 2))
             self.chip_rects.append((r, i))
-            x = r.right + 8
+            x = r.right + theme.MIN_SPACING
 
     def draw_input(self, W, H):
         r = pygame.Rect(0, H - 56, W, 56)
         if self.attachments:
-            self.draw_chips(r.y - 28)
+            self.draw_chips(r.y - 46)
         else:
             self.chip_rects = []
         pygame.draw.rect(self.screen, PANEL, r)
@@ -3658,29 +3905,41 @@ class App:
                      "SILENCE": "SILENCE ESC", "CLEAR": "CLEAR", "ATTACH": "ATTACH",
                      "LANG": f"SPEAK: {self.voice.speak_in.upper()} {'^' if self.lang_menu else 'v'}"}[name]
             img = self.small.render(label, True, RED)
-            b = pygame.Rect(0, 0, img.get_width() + 20, 32)
+            b = pygame.Rect(0, 0, img.get_width() + 2 * theme.MIN_SPACING, 36)
             b.right, b.centery = x, r.centery
             active = (name == "LANG" and (self.lang_menu or self.voice.speak_in != "en")) or \
                      (name == "CAM" and self.eyes.on) or (name == "MIC" and self.ear_state != "idle") or \
                      (name == "VOICE" and self.voice.enabled) or (name == "NET" and self.brain.web_enabled)
-            pygame.draw.rect(self.screen, (40, 8, 8) if active else (16, 12, 14), b, border_radius=4)
-            pygame.draw.rect(self.screen, DIM, b, 1, border_radius=4)
-            self.screen.blit(img, (b.x + 10, b.centery - img.get_height() / 2))
+            pygame.draw.rect(self.screen, theme.C["chip_on"] if active else theme.C["surface_alt"], b,
+                             border_radius=4)
+            pygame.draw.rect(self.screen, theme.C["border"], b, 1, border_radius=4)
+            self.screen.blit(img, (b.x + theme.MIN_SPACING, b.centery - img.get_height() / 2))
             self.buttons[name] = b
-            x = b.x - 8
+            x = b.x - theme.MIN_SPACING
         box = pygame.Rect(12, r.y + 10, x - 20, 36)
-        pygame.draw.rect(self.screen, (6, 6, 8), box, border_radius=4)
-        pygame.draw.rect(self.screen, DIM, box, 1, border_radius=4)
+        pygame.draw.rect(self.screen, theme.C["field"], box, border_radius=4)
+        pygame.draw.rect(self.screen, theme.C["border"], box, 1, border_radius=4)
+        self.input_box = box
         shown = self.masked(self.input) or self.placeholder()
-        col = TEXT if self.input else (90, 40, 40)
-        img = self.pick(shown).render(shown, True, col)
-        clip = max(0, img.get_width() - (box.w - 30))
+        col = TEXT if self.input else DIM
+        font = self.pick(shown)
+        img = font.render(shown, True, col)
+        view = box.w - 30
+        cx_text = font.size(self.masked(self.input)[:self.caret_pos()])[0] if self.input else 0
+        clip = getattr(self, "_input_scroll", 0)
+        if cx_text - clip > view:                               # keep the cursor inside the box
+            clip = cx_text - view
+        if cx_text - clip < 0:
+            clip = cx_text
+        clip = max(0, min(clip, max(0, img.get_width() - view)))
+        self._input_scroll = clip
         if self.input and getattr(self, "input_all", False):     # Ctrl+A: selection highlight
             sel = pygame.Rect(box.x + 10, box.y + 6, min(img.get_width() - clip, box.w - 24) + 4, box.h - 12)
-            pygame.draw.rect(self.screen, (110, 24, 22), sel, border_radius=3)
-        self.screen.blit(img,(box.x + 12, box.centery - img.get_height() / 2), area=pygame.Rect(clip, 0, box.w - 24, 40))
+            pygame.draw.rect(self.screen, (82, 0, 27), sel, border_radius=3)
+        self.screen.blit(img, (box.x + 12, box.centery - img.get_height() / 2),
+                         area=pygame.Rect(clip, 0, box.w - 24, 40))
         if self.input and int(time.monotonic() * 2) % 2 == 0:
-            cx = box.x + 12 + img.get_width() - clip
+            cx = box.x + 12 + cx_text - clip
             pygame.draw.line(self.screen, RED, (cx + 2, box.y + 8), (cx + 2, box.bottom - 8), 2)
         pygame.key.set_text_input_rect(box)
         if self.lang_menu:
@@ -3691,20 +3950,21 @@ class App:
         anchor = self.buttons["LANG"]
         options = (("en", "English", "ENGLISH"), ("mr", "मराठी", "MARATHI"), ("hi", "हिन्दी", "HINDI"))
         header = self.small.render("SPOKEN LANGUAGE // CHAT STAYS ENGLISH", True, DIM)
-        w, rh = max(220, anchor.w, header.get_width() + 20), 30
-        box = pygame.Rect(anchor.x, anchor.y - 8 - rh * len(options) - 26, w, rh * len(options) + 26)
-        pygame.draw.rect(self.screen, (10, 8, 10), box, border_radius=6)
+        w, rh = max(220, anchor.w, header.get_width() + 2 * theme.MIN_SPACING), 45
+        box = pygame.Rect(anchor.x, anchor.y - 8 - rh * len(options) - 31, w, rh * len(options) + 31)
+        pygame.draw.rect(self.screen, theme.C["surface"], box, border_radius=6)
         pygame.draw.rect(self.screen, RED, box, 1, border_radius=6)
-        self.screen.blit(header, (box.x + 10, box.y + 6))
+        self.screen.blit(header, (box.x + theme.MIN_SPACING, box.y + 6))
         self.lang_rows = []
         mouse = pygame.mouse.get_pos()
         for i, (code, native, latin) in enumerate(options):
-            r = pygame.Rect(box.x + 4, box.y + 24 + i * rh, w - 8, rh - 2)
+            r = pygame.Rect(box.x + 4, box.y + 31 + i * rh, w - 8, rh - 10)
             current = self.voice.speak_in == code
             if current or r.collidepoint(mouse):
-                pygame.draw.rect(self.screen, (44, 10, 11) if current else (24, 14, 16), r, border_radius=4)
+                pygame.draw.rect(self.screen, theme.C["chip_on"] if current else theme.C["surface_alt"], r,
+                                 border_radius=4)
             native_img = (self.font_dv if code != "en" else self.font).render(native, True, TEXT)
-            self.screen.blit(native_img, (r.x + 10, r.centery - native_img.get_height() // 2))
+            self.screen.blit(native_img, (r.x + theme.MIN_SPACING, r.centery - native_img.get_height() // 2))
             tag = self.small.render(latin + ("  <" if current else ""), True, RED if current else DIM)
             self.screen.blit(tag, (r.right - tag.get_width() - 10, r.centery - tag.get_height() // 2))
             self.lang_rows.append((r, code))
@@ -3758,7 +4018,7 @@ class App:
             deadline = time.monotonic() + 6
             while time.monotonic() < deadline and self.voice.busy():
                 self.screen.fill(BG)
-                img = self.font.render("// " + words, True, (200, 120, 112))
+                img = self.font.render("// " + words, True, (205, 125, 145))
                 self.screen.blit(img, (self.screen.get_width() / 2 - img.get_width() / 2, self.screen.get_height() / 2))
                 pygame.display.flip()
                 pygame.event.pump()

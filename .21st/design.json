@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "project": {
+    "name": "skynet",
+    "productType": null,
+    "stack": []
+  },
+  "sources": {
+    "tokens": [],
+    "components": [],
+    "assets": [
+      "assets"
+    ],
+    "instructions": []
+  },
+  "design": {
+    "colorMode": "light",
+    "colors": {
+      "primary": "#0f766e",
+      "secondary": "#6366f1",
+      "accent": "#f97316",
+      "ink": "#10302c",
+      "text": "#334845",
+      "muted": "#6b7f7c",
+      "surface": "#ffffff",
+      "surfaceAlt": "#effaf8",
+      "border": "#d5ece8"
+    },
+    "typography": {},
+    "spacing": {
+      "minimumControlGap": "10px"
+    },
+    "radius": {},
+    "shadows": {},
+    "motion": {},
+    "density": "unknown"
+  },
+  "components": {
+    "installed": [],
+    "preferredPrimitives": [],
+    "patterns": []
+  },
+  "constraints": {
+    "must": [],
+    "avoid": []
+  },
+  "decisions": [
+    "Use the supplied teal palette as the default console theme, with the original neon palette still selectable.",
+    "Keep at least 10px of separation between adjacent UI controls and text where the layout allows."
+  ],
+  "evidence": [],
+  "generatedAt": "2026-11-30T14:14:29.706Z"
+}

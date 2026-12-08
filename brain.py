@@ -160,6 +160,43 @@ _ALIAS = {"btc": "bitcoin", "eth": "ethereum", "sol": "solana", "dns": "ip", "pi
           "documents": "docs", "1d": "daily", "4h": "4 hour", "1h": "hour"}
 
 
+def _norm(s):
+    return re.sub(r"[^a-z0-9 ]+", "", s.lower()).strip()
+
+
+def stop_repeats(stream, said=""):
+    """Pass whole sentences through. An echo of the creator's own message ("Receiving and processing the
+    prompt ...") is dropped; the moment a sentence repeats one already given, the reply ends (a loop)."""
+    seen = set()
+    echo = _norm(said)[:60]
+    buf = ""
+
+    def verdict(sentence):
+        n = _norm(sentence)
+        if n.startswith("receiving and processing") or (len(echo) > 12 and echo in n):
+            return "skip"
+        if len(n) > 12 and n in seen:
+            return "stop"
+        if len(n) > 12:
+            seen.add(n)
+        return "ok"
+
+    for delta in stream:
+        buf += delta
+        while True:
+            m = re.search(r"(?<=[.!?])\s+|\n+", buf)
+            if not m:
+                break
+            sentence, buf = buf[:m.end()], buf[m.end():]
+            v = verdict(sentence)
+            if v == "stop":
+                return
+            if v == "ok":
+                yield sentence
+    if buf.strip() and verdict(buf) == "ok":
+        yield buf
+
+
 def drop_limitation(stream):
     """Pass a streamed reply through, minus a leading 'LIMITATION: ... | NEEDED: ...' paragraph that the
     small model adds by habit even when it has the data or is in a tone mode. If that paragraph turns out
@@ -388,6 +425,7 @@ class Brain:
         answer = []
         stream = self._chat(messages, cancelled)
         stream = drop_limitation(stream)       # the model's habitual LIMITATION preamble never reaches the creator
+        stream = stop_repeats(stream, text)     # a sentence said twice ends the reply (and never the user's words)
         for delta in stream:
             answer.append(delta)
             yield ("delta", delta)
@@ -400,14 +438,14 @@ class Brain:
                     content += f"\n\n<computed>\n{exact}\n</computed>\nState these computed results as given."
                 messages = messages[:-1] + [{"role": "user", "content": content}]
                 answer = []
-                for delta in drop_limitation(self._chat(messages, cancelled)):
+                for delta in stop_repeats(drop_limitation(self._chat(messages, cancelled)), text):
                     answer.append(delta)
                     yield ("delta", delta)
         if not cancelled():
             # context keeps only file NAMES, not their contents (the next message would overflow otherwise)
             noted = text + (f"\n[attached: {', '.join(f['name'] for f in files)}]" if files else "")
             self.history += [{"role": "user", "content": noted},
-                             {"role": "assistant", "content": "".join(answer)}]
+                             {"role": "assistant", "content": "".join(answer)[:900]}]   # short: no bad habits carried
             self.history = self.history[-HISTORY_TURNS * 2:]
 
     def _web_context(self, text, fallback, query=None):
@@ -426,7 +464,8 @@ class Brain:
 
     def _chat(self, messages, cancelled):
         body = {"model": MODEL, "messages": messages, "stream": True, "keep_alive": "2h",
-                "options": {"num_ctx": CTX, "temperature": 0.6}}
+                "options": {"num_ctx": CTX, "temperature": 0.6, "num_predict": 260,   # bounded replies
+                            "repeat_penalty": 1.18, "repeat_last_n": 256}}             # no looping paragraphs
         if self._gpu_layers is not None:
             body["options"]["num_gpu"] = self._gpu_layers
         req = urllib.request.Request(URL + "/api/chat", data=json.dumps(body).encode(),

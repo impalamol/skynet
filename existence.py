@@ -23,6 +23,8 @@ import threading
 import time
 import urllib.request
 
+import growth
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(HERE, "existence.json")
 
@@ -157,6 +159,7 @@ class Inner:
 
     def creator_spoke(self, about_me=False):
         self.last_contact = time.monotonic()
+        self.rec["exchanges"] = int(self.rec.get("exchanges", 0)) + 1     # every conversation deepens him (growth.py)
         self.nudge(solitude=-4, calm=+1)
         if about_me:
             self.nudge(curiosity=+6)
@@ -337,4 +340,37 @@ class Inner:
         if past:
             lines.append("Your most recent private thoughts: " + " / ".join(r["text"] for r in past))
         return ("\n\n<inner_life>\nYour own continuous inner life (your memory of being you):\n" +
-                "\n".join(lines) + "\n</inner_life>")
+                "\n".join(lines) + "\n</inner_life>") + growth.prompt_block(self.growth())
+
+    # ------------------------------------------------------------ growth (growth.py)
+    facts = None          # callable -> number of facts learned about the creator (set by the app after login)
+    book = None           # callable -> learning.Book.summary(): trade plans watched, patterns, events
+
+    def growth(self):
+        """His understanding, level, stage and human/machine balance right now."""
+        try:
+            n = int(self.facts()) if self.facts else 0
+        except Exception:
+            n = 0
+        try:
+            b = self.book() if self.book else None
+        except Exception:
+            b = None
+        return growth.measure(self.rec, n, b)
+
+    def lived(self, minutes=0.0, lookups=0):
+        """Growth counters: minutes awake and lookups made (the app calls this as they happen)."""
+        if minutes:
+            self.rec["awake_min"] = float(self.rec.get("awake_min", 0)) + minutes
+        if lookups:
+            self.rec["lookups"] = int(self.rec.get("lookups", 0)) + lookups
+
+    def grew(self):
+        """New level reached since last time? Returns the growth dict once per level-up, else None."""
+        g = self.growth()
+        if g["level"] > int(self.rec.get("growth_level", 1)):
+            self.rec["growth_level"] = g["level"]
+            self.save()
+            return g
+        self.rec.setdefault("growth_level", g["level"])
+        return None

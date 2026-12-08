@@ -7,6 +7,8 @@ A desktop AI with an animated machine face, a voice, and a local brain. Windows,
 - **Knowledge:** memory banks in `knowledge/`, live web search, a global news watch.
 - **Interface:** cinematic startup, rotating simulated relay map, alert-based threat meter,
   simulated self-awareness gauge, five-unit swarm display, daily briefing and local mission log.
+- **Theme:** the console opens in the teal palette; say `theme neon` to switch back or `theme teal`
+  to restore it. Adjacent UI controls keep at least 10px of spacing where the layout allows.
 - **Modes and audio:** optional T-800 camera overlay, Sentinel HUD mode, low ambient hum and
   thinking scanner tones. English voice uses a slower, lower-pitched delivery.
 - **Markets:** crypto (CoinDCX), Indian stocks and indices, forex, commodities. Indicators and
