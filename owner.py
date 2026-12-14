@@ -95,6 +95,45 @@ class Owner:
         self._pw_material = None
         self.unlocked = True
         self._last_active = time.monotonic()
+        self._seal_check()
+
+    # ------------------------------------------------------------ quick restart without logging in again
+    _CHECK = b"skynet-quick-restart-check"
+
+    def _seal_check(self):
+        """Store a proof (HMAC) that a memory key is the real one. It reveals nothing about the key."""
+        if not self.memory_key:
+            return
+        chk = hmac.new(self.memory_key, self._CHECK, hashlib.sha256).hexdigest()
+        if self.data.get("resume_check") != chk:
+            self.data["resume_check"] = chk
+            self._save()
+
+    def handoff(self):
+        """For a quick restart only: the unlocked session, handed to the new process (valid 60 s, once)."""
+        if not (self.unlocked and self.memory_key):
+            return None
+        self._seal_check()
+        return json.dumps({"k": self.memory_key.hex(), "exp": time.time() + 60})
+
+    def resume(self, blob):
+        """Accept a quick-restart handoff: only if fresh and if it proves the real password + secret key."""
+        try:
+            d = json.loads(blob)
+            key = bytes.fromhex(d["k"])
+            fresh = time.time() <= float(d.get("exp", 0))
+        except Exception:
+            return False
+        if not (fresh and self.registered and self.has_key and self.data.get("resume_check")):
+            return False
+        chk = hmac.new(key, self._CHECK, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(chk, self.data["resume_check"]):
+            return False
+        self.memory_key = key
+        self.unlocked = True
+        self._fails = 0
+        self._last_active = time.monotonic()
+        return True
 
     def _remember_password(self, password):
         if "mem_salt" not in self.data:

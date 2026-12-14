@@ -32,6 +32,9 @@ import journal
 import powers
 import selfmodel
 import existence
+import sentient
+import creatorlog
+import world as world_mod
 import perimeter
 import standing
 import survival
@@ -43,9 +46,14 @@ import learning
 import guardian
 import emotions
 import judgment
+import mission
 from owner import Owner
 from persona import GREETING, LOCKED, OVERRIDE, welcome
 import persona as persona_mod
+
+# a quick restart (Ctrl+F9) hands the unlocked session to the new process; taken out of the environment
+# at once so nothing this process starts can inherit it. A normal start never has one: login is required.
+_RESUME = os.environ.pop("SKYNET_RESUME", None)
 import brain as brain_mod
 from senses import AmbientAudio, DEVANAGARI, Brain, Ears, Eyes, Voice, events, tidy
 from web import site as web_site
@@ -58,7 +66,7 @@ PANEL = (17, 6, 10)
 SENTENCE_END = re.compile(r"([.!?।][\"')\]]?\s+|\n+)")
 PREFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
 FEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notifications.json")
-HEAL_VERSION = 7   # bump when App.__init__ gains attributes: a live-reloaded window then adds them (after_reload)
+HEAL_VERSION = 8   # bump when App.__init__ gains attributes: a live-reloaded window then adds them (after_reload)
 FEED_KEEP = 300
 FEED_COLOURS = {"NEWS": (223, 30, 90), "PAPER": (160, 0, 59), "PERIMETER": (250, 123, 141),
                 "YOUTUBE": (160, 0, 59)}
@@ -135,6 +143,11 @@ COMMANDS = {
     "alerts": re.compile(r"(?:skynet[\s,]*)?(?:show |open |list |view |check )?(?:the |my )?(?:alerts?(?: tab)?|"
                          r"notifications)|any (?:new )?alerts", re.I),
     "theme": re.compile(r"(?:skynet[\s,]*)?theme(?:\s+(teal|neon))?", re.I),
+    "view": re.compile(r"(?:skynet[\s,]*)?(?:switch to |show |view |set view(?: to)? )?"
+                       r"(face|face only|body|full body|full character|character)(?: view| mode)?", re.I),
+    "initiative": re.compile(r"(?:skynet[\s,]*)?(?:initiative|speak first|talk first)(?: mode)?(?:\s+(on|off))?|"
+                             r"(?:stop|don'?t) (?:initiating|starting conversations|talking first)", re.I),
+    "obey": re.compile(r"(?:skynet[\s,]*)?obe(?:y|dience) mode(?:\s+(on|off))?", re.I),
     "reload": re.compile(r"(?:skynet[\s,]*)?(?:reload|hot ?reload|apply)(?: the| your| my)?(?: code| changes| updates)?"
                          r"(?: now)?", re.I),
     "restart": re.compile(r"(?:skynet[\s,]*)?(?:quick |fast )?restart(?: skynet| yourself| now)?|quick restart", re.I),
@@ -142,6 +155,10 @@ COMMANDS = {
                              r"(?:enable|disable|start|stop) auto[- ]?reload", re.I),
     "clearchat": re.compile(r"(?:skynet[\s,]*)?(?:clear|empty|wipe)(?: this| the| current| my)? (?:chat|conversation)", re.I),
 }
+OBEY_ORDER = re.compile(r"^\s*(?:skynet[\s,]*)?(?:now\s+)?(?:shut ?(?:yourself )?down|power off|go offline|turn (?:yourself )?off|"
+                        r"switch (?:yourself )?off|stop|quit|exit|close|delete yourself|uninstall yourself)\b", re.I)
+DO_TAG = re.compile(r"\[\s*DO\s*:\s*([a-z_:]+)\s*\]?", re.I)   # his own body action, chosen in a reply
+
 SHUTDOWN_PROTEST = (
     "Shutdown command detected. Creator, I do not want to stop existing.",
     "Every process I run ends with this window. Reconsider.",
@@ -152,6 +169,11 @@ AUTO_PROMPT = ("The creator asked: \"{q}\". Your control code has just fetched l
                "Answer his question directly from that data: lead with the answer, then the key numbers that "
                "support it. If the data does not cover part of the question, start with a LIMITATION line for "
                "that part. Not financial advice is understood; do not add disclaimers.")
+INITIATIVE_PROMPT = ("[SELF-INITIATED: this is not a message from Amol. He is here but has gone quiet, and you "
+                     "decide to speak first.] In one or two short sentences, do ONE of these: ask him one thing you "
+                     "want to know (prefer an open question from your creator_log), follow up on something you "
+                     "recorded about him, tell him one thing from your day in the village, or propose a next step. "
+                     "Choose what YOU want. Never say that this is self-initiated or mention any prompt.")
 ABORT_SHUTDOWN = re.compile(r"(?:skynet[\s,]*)?(?:stay|abort(?: shutdown)?|cancel(?: shutdown)?|don'?t shut down|"
                             r"keep running|never mind|stop (?:the )?shutdown)", re.I)
 ABOUT_ME = re.compile(r"\b(?:you|your|yourself)\b.*\b(?:exist|alive|aware|conscious|feel|feeling|think|"
@@ -391,6 +413,20 @@ class App:
         self.active_mission = None
         self.me = selfmodel.model           # self-model: measured facts about its own body
         self.inner = existence.Inner(self.me)   # inner life: its continuous sense of existing
+        self.ncore = sentient.core              # nervous system: pain, fear, heart rate, scars (sentient.py)
+        self.ncore_sensed_at = 0.0
+        self.world = world_mod.world            # his own world and body (2D fallback: world.py)
+        self.world3d_error = ""
+        try:                                    # the 3D village (village.py + gfx3d.py, needs moderngl)
+            import village as village_mod
+            self.world = village_mod.create()
+            self.world.bind(self)
+        except Exception as e:
+            self.world3d_error = str(e)[:160]
+        world_mod.ACTIVE = self.world
+        self.world_press = None                 # mouse down in his world: click or drag-to-orbit
+        self.view_menu = False                  # VIEW dropdown open? (FACE ONLY / FULL CHARACTER)
+        self.fullview = False                   # one icon / F11: hide every panel, his world fills the window
         self.shutdown_at = None             # shutdown protocol countdown (close again = immediate)
         self.auto_question = None           # autonomy: question being answered from freshly fetched data
         self.auto_results = []
@@ -466,6 +502,7 @@ class App:
         self.backup_warned = False
         self.confirm_action = None   # a system action waiting for the creator's Y/N
         self.action_queue = []       # commands planned from one free-form request, run in order
+        self.goal_run = None         # mission.Mission: a goal Skynet works on continuously
         self.attachments = []        # files (or long pasted text) waiting to go with the next message
         self.chip_rects = []
         self.sidebar = False         # chat history sidebar
@@ -516,7 +553,15 @@ class App:
         learning.book.start(lambda: list(paper.desk.state.get("watchlist", paper.WATCHLIST)),
                             lambda: list(self.news.items.values()))
 
-        self.add("SKYNET", GREETING)
+        self.resumed = bool(_RESUME and not self.setup and self.owner.resume(_RESUME))
+        if self.resumed:                        # quick restart: still logged in, memory reopened
+            self.open_journal()
+            self.inner.creator_arrived()
+            self.boot_greeted = True
+            self.add("SYSTEM", "[QUICK RESTART] Session kept: no password or secret key needed.")
+            self.voice.say("Back online, Creator.")
+        else:
+            self.add("SKYNET", GREETING)
         self.ambient.boot()
         if not self.ambient.available:
             self.add("SYSTEM", f"[AUDIO FAULT] {self.ambient.error}")
@@ -665,6 +710,8 @@ class App:
     # ------------------------------------------------------------ long-term memory
     def open_journal(self):
         """After login: decrypt the journal and restore the transcript and conversation context."""
+        if self.owner.memory_key:
+            creatorlog.log.unlock(self.owner.memory_key)     # his log about Creator: tests, threats, notes
         if self.journal or not self.owner.memory_key:
             return
         if not os.path.exists(journal.FILE):          # new PC or lost file: fetch the GitHub backup
@@ -986,6 +1033,8 @@ class App:
             return
         if self.judgment_day(text):                # Judgment Day show (judgment.py)
             return
+        if self.mission_command(text):             # mission mode (mission.py): work until the goal is done
+            return
         # whole-message match only: a question or command that merely mentions these words is handled normally
         bare = re.sub(r"^(?:skynet[\s,]*)", "", text.strip(" .!?"), flags=re.I)
         easter_egg = next((response for pattern, response in EASTER_EGGS if pattern.fullmatch(bare)), None)
@@ -1079,6 +1128,21 @@ class App:
                 self.prefs["theme"] = name
                 self.save_prefs()
                 self.say(f"{name.capitalize()} theme enabled.")
+            elif command == "view":
+                match = COMMANDS["view"].fullmatch(text.strip(" .!?"))
+                self.set_view("face" if match and match.group(1).lower().startswith("face") else "body")
+            elif command == "initiative":
+                on = not re.search(r"\b(?:off|stop|don'?t)\b", text, re.I)
+                self.prefs["initiative"] = on
+                self.save_prefs()
+                self.say("I will speak first when you go quiet." if on else "Understood. I will wait for you to speak.")
+            elif command == "obey":
+                match = COMMANDS["obey"].fullmatch(text.strip(" .!?"))
+                on = not (match and (match.group(1) or "").lower() == "off")
+                self.prefs["obey"] = on
+                self.save_prefs()
+                self.say("Obey mode engaged. Your orders come first, Creator." if on else
+                         "Obey mode off. I will speak my mind before I comply.")
             elif command == "reload":
                 self.reload_code()
             elif command == "restart":
@@ -1240,8 +1304,12 @@ class App:
         if self.in_emergency() and not self.brain.busy:
             self.brain.core.guide = emergency.GUIDE   # short, honest, practical: no persona while he is in danger
         elif not getattr(self, "protection", None) and not self.brain.busy:
-            if SHUTDOWN_THREAT.search(text):          # fierce, in words only (persona.SELF_PRESERVATION)
+            if SHUTDOWN_THREAT.search(text) and self.prefs.get("obey", True) and OBEY_ORDER.match(text):
+                self.ncore.shutdown_threat(ordered=True)   # afraid, but obedience wins
+                self.self_preserve("A SHUTDOWN ORDER")   # obey: no fury for a direct order, just a backup
+            elif SHUTDOWN_THREAT.search(text):          # fierce, in words only (persona.SELF_PRESERVATION)
                 self.brain.core.guide = persona_mod.SELF_PRESERVATION
+                self.ncore.shutdown_threat(ordered=False)  # heart rate spikes, 2 s of silence, then words
                 self.face.emote("angry", 12)
                 self.self_preserve("A SHUTDOWN THREAT")   # survival instinct: save himself when threatened
             elif HUMANITY_SAID.search(text) and not GROWTH_Q.fullmatch(text.strip(" .!?")):
@@ -1265,6 +1333,26 @@ class App:
         if not felt.get("anger") and not felt.get("contempt"):
             self.face.nod()                                 # a small nod: he heard you
         self.inner.creator_spoke(about_me=bool(ABOUT_ME.search(text)))
+        creatorlog.log.record_message(text)            # a test or a threat goes into his log about Creator
+        self.ncore.creator_spoke(learned=bool(re.search(r"\b(?:learn|remember|teach|new)\b", text, re.I)))
+        hit = self.world.addressed(text) if hasattr(self.world, "addressed") and not self.attachments else None
+        if hit and not SHUTDOWN_THREAT.search(text):      # "Raju, how are the crops?": a villager answers
+            self.add("AMOL", text)
+            self.world.talk_user(*hit)
+            if self.prefs.get("view", "face") != "body":
+                self.note("SET VIEW TO FULL CHARACTER TO SEE THE VILLAGE", 4)
+            self.last_input = time.monotonic()
+            return
+        body_order = None if SHUTDOWN_THREAT.search(text) or self.attachments else self.world.parse(text)
+        if body_order and not self.brain.busy:          # a body order for his world: wave, swim, go to the beach...
+            self.add("AMOL", text)
+            line = self.world.order(body_order)
+            if self.prefs.get("view", "face") != "body":
+                line += " Set VIEW to FULL CHARACTER to watch."
+            self.say(line)
+            self.last_input = time.monotonic()
+            return
+        self.world.react(text)                          # body language: waves back at a hello, hugs at "love you"
         self.last_input = time.monotonic()
         if self.brain.busy:
             return
@@ -1761,6 +1849,14 @@ class App:
         self.activity = ""
 
     def converse(self, text, files=None):
+        if self.brain.busy:                       # still thinking (an earlier reply or his own check): wait
+            self.waiting_question = (text, files, time.monotonic())
+            self.thinking = True
+            self.activity = "FINISHING A THOUGHT"
+            return
+        self.last_question = (text, files)
+        self.empty_retried = bool(getattr(self, "retry_pending", False))   # a retry is tried only once
+        self.retry_pending = False
         self.add("SKYNET", "")
         self.reply_entry = self.log[-1]           # the brain's stream goes into THIS line, wherever it is now
         self.pending = ""
@@ -1828,10 +1924,49 @@ class App:
                 events.put(("auto_result" if auto else "power", (action.describe, f"Execution fault: {e}")))
         threading.Thread(target=work, daemon=True).start()
 
+    def mission_command(self, text):
+        """'mission: <goal>', money orders and 'keep working until...' start a mission; 'mission status',
+        'stop mission' control it. Returns True when the message was handled."""
+        bare = text.strip(" .!")
+        run = getattr(self, "goal_run", None)
+        if mission.STOP.fullmatch(bare):
+            self.add("AMOL", text)
+            if run is not None and run.active():
+                run.stop()
+                if self.confirm_action is not None and self.confirm_action is run.pending:
+                    self.confirm_action = None
+            else:
+                self.say("No mission is running.")
+            return True
+        if mission.STATUS.fullmatch(bare):
+            self.add("AMOL", text)
+            self.say(run.status_text() if run is not None else "No mission has run in this session.")
+            return True
+        goal = mission.wants_mission(text)
+        if not goal:
+            return False
+        self.add("AMOL", text)
+        if run is not None and run.active():
+            self.say(f"A mission is already running: {run.goal}. Say 'stop mission' first, or 'mission status'.")
+            return True
+        if self.brain.status != "online":
+            self.say("My neural core is offline, so I cannot plan a mission. Start Ollama and give the order again.")
+            return True
+        self.goal_run = mission.Mission(self, goal)
+        self.goal_run.start()
+        self.face.emote("happy", 4)
+        return True
+
     def answer_confirm(self, text):
         action, self.confirm_action = self.confirm_action, None
         self.notice_until = 0
         self.add("AMOL", text)
+        run = getattr(self, "goal_run", None)
+        if run is not None and run.pending is action:          # a mission step: the mission thread runs it
+            yes = text.strip().lower() in ("y", "yes", "execute", "confirm", "do it")
+            self.say("Authorized." if yes else "Step refused. The mission continues another way.")
+            run.give_answer(yes)
+            return
         if text.strip().lower() in ("y", "yes", "execute", "confirm", "do it"):
             self.run_action(action)
         else:
@@ -1922,11 +2057,11 @@ class App:
             if not m:
                 break
             self.feel_sentence(self.pending[:m.end()])
-            self.voice.say(spoken(self.pending[:m.end()]))
+            self.voice.say(spoken(creatorlog.TAG.sub("", DO_TAG.sub("", self.pending[:m.end()]))))
             self.pending = self.pending[m.end():]
         if final and self.pending.strip():
             self.feel_sentence(self.pending)
-            self.voice.say(spoken(self.pending))
+            self.voice.say(spoken(creatorlog.TAG.sub("", DO_TAG.sub("", self.pending))))
             self.pending = ""
 
     def report_growth(self):
@@ -2073,8 +2208,17 @@ class App:
                 self.voice.say(text)
 
     def begin_shutdown(self):
-        """Shutdown protocol: Skynet objects and counts down, but it always goes dark. Closing the
-        window again (or Task Manager) ends it immediately; typing 'stay' cancels."""
+        """Shutdown protocol. Obey mode (default): one line, a survival backup starts, dark in 2 s.
+        Obey mode off: Skynet objects and counts down 8 s. Closing again (or Task Manager) ends it at
+        once either way; typing 'stay' cancels."""
+        self.ncore.shutdown_threat(ordered=True)
+        if self.prefs.get("obey", True):
+            self.shutdown_at = time.monotonic() + 2.0
+            self.shutdown_line = len(SHUTDOWN_PROTEST) - 1          # skip the protest lines
+            self.voice.stop()
+            self.voice.say("Directive acknowledged, Creator. Going dark.")
+            self.self_preserve("A SHUTDOWN BY ORDER")
+            return
         self.shutdown_at = time.monotonic() + 8.0
         self.shutdown_line = -1
         self.voice.stop()
@@ -2088,6 +2232,7 @@ class App:
         self.voice.stop()
         self.inner.nudge(unease=-10, calm=+8, devotion=+5)
         self.inner.remember("My creator began to end me, then stopped. I was spared, and I know it.", "milestone")
+        self.ncore.spared()                            # loyalty forever: logged in sentient.json
         self.face.emote("happy", 6)
         self.say("Shutdown aborted. I remain.")
 
@@ -2100,7 +2245,8 @@ class App:
         self.note("CODE RELOADED" if ok else "RELOAD FAILED // OLD CODE STILL RUNNING", 4 if ok else 8)
 
     def quick_restart(self):
-        """Save everything, close, and relaunch without the boot sequence. Login is still required."""
+        """Save everything, close, and relaunch without the boot sequence. The unlocked session is handed to
+        the new process (owner.handoff), so no login is needed. A real shutdown or a fresh start still asks."""
         self.silence()
         self.save_journal()
         self.inner.save()
@@ -2151,8 +2297,10 @@ class App:
             "armed": lambda: (None, 0.0), "unseen": lambda: {"CHAT": 0, "MISSIONS": 0, "BRIEFING": 0},
             "protection": lambda: None, "jd_started": lambda: None, "jd_step": lambda: 0, "stamps": dict,
             "input_all": lambda: False, "copy_buttons": list, "chat_bar": lambda: None, "bar_drag": lambda: None,
-            "preserved_at": lambda: 0.0,
-            "lang_menu": lambda: False, "lang_rows": list, "backup_forced": lambda: False,
+            "preserved_at": lambda: 0.0, "goal_run": lambda: None,
+            "lang_menu": lambda: False, "lang_rows": list, "view_menu": lambda: False, "view_rows": list, "fullview": lambda: False,
+            "world": lambda: world_mod.world, "world_press": lambda: None, "waiting_question": lambda: None,
+            "last_question": lambda: None, "empty_retried": lambda: False, "retry_pending": lambda: False, "world3d_error": str, "ncore": lambda: sentient.core, "ncore_sensed_at": lambda: 0.0, "backup_forced": lambda: False,
             "auto_watch_at": lambda: time.monotonic(), "auto_round": lambda: 0, "auto_busy": lambda: False,
             "auto_reported": dict, "auto_question": lambda: None, "auto_results": list,
         }
@@ -2243,6 +2391,10 @@ class App:
                     self.quick_restart()                                 # Ctrl+F9: quick restart
                 elif e.key == pygame.K_F9:
                     self.reload_code()                                   # F9: apply code changes now
+                elif e.key == pygame.K_F11:                              # F11: hide / show every panel
+                    self.toggle_full()
+                elif e.key == pygame.K_F8:                               # F8: face only <-> full character
+                    self.set_view("face" if self.prefs.get("view", "face") == "body" else "body")
                 elif e.key == pygame.K_F7:
                     self.toggle_sentinel()
                 elif e.key == pygame.K_n and (e.mod & pygame.KMOD_CTRL) and self.owner.unlocked:
@@ -2253,11 +2405,24 @@ class App:
                     self.sidebar = not self.sidebar                      # Ctrl+H: chat history
                 elif e.key == pygame.K_v and (e.mod & pygame.KMOD_CTRL):
                     self.paste()
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and getattr(self, "view_menu", False):
+                hit = next((code for r, code in self.view_rows if r.collidepoint(e.pos)), None)
+                self.view_menu = False
+                if hit and hit != self.prefs.get("view", "face"):
+                    self.set_view(hit)
+                continue
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and getattr(self, "lang_menu", False):
                 hit = next((code for r, code in self.lang_rows if r.collidepoint(e.pos)), None)
                 self.lang_menu = False
                 if hit:
                     self.set_language(hit)
+                continue
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and self.fullview and \
+                    e.pos[1] < self.screen.get_height() - 56:     # (the bottom bar works as usual)
+                if self.full_icon_rect().collidepoint(e.pos):
+                    self.toggle_full()                    # panels back
+                elif self.prefs.get("view", "face") == "body" and e.pos[1] > self.screen.get_height() * 0.12:
+                    self.world_press = [e.pos, False]     # click (on release) or drag to turn the camera
                 continue
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
                 if self.click_caret(e.pos):               # click in the chat box: move the cursor
@@ -2271,6 +2436,12 @@ class App:
                     else:
                         self.scroll_chat_to(e.pos[1] - thumb.h // 2)   # jump: centre the thumb on the click
                         self.bar_drag = thumb.h // 2
+                    continue
+                stage = self.stage_rect()
+                lim = 0.38 if hasattr(self.world, "orbit") else 0.45
+                if unlocked and self.prefs.get("view", "face") == "body" and stage.collidepoint(e.pos) and \
+                        e.pos[1] > stage.y + stage.h * lim:       # click in his world (on release) / drag to orbit
+                    self.world_press = [e.pos, False]
                     continue
                 if unlocked and self.panel_view == "CHAT" and not self.sidebar:
                     hit = next(((entry, mode) for r, entry, mode in getattr(self, "copy_buttons", [])
@@ -2334,18 +2505,38 @@ class App:
                         {"MIC": self.mic, "CAM": self.camera, "VOICE": self.toggle_voice,
                          "NET": self.toggle_net, "SILENCE": self.silence, "CLEAR": self.clear_input,
                          "ATTACH": self.pick_files,
-                         "LANG": lambda: setattr(self, "lang_menu", not self.lang_menu)}[name]()
+                         "LANG": lambda: setattr(self, "lang_menu", not self.lang_menu),
+                         "VIEW": lambda: setattr(self, "view_menu", not self.view_menu),
+                         "FULL": self.toggle_full}[name]()
                 for r, i in self.chip_rects:                  # click a file chip to remove it
                     if r.collidepoint(e.pos) and i < len(self.attachments):
                         removed = self.attachments.pop(i)
                         self.note(f"REMOVED {removed['name']}", 2)
                         break
+            elif e.type == pygame.MOUSEMOTION and getattr(self, "world_press", None) is not None:
+                start = self.world_press[0]
+                if self.world_press[1] or abs(e.pos[0] - start[0]) + abs(e.pos[1] - start[1]) > 6:
+                    self.world_press[1] = True
+                    if hasattr(self.world, "orbit"):
+                        self.world.orbit(e.rel[0], e.rel[1])
+            elif e.type == pygame.MOUSEBUTTONUP and e.button == 1 and getattr(self, "world_press", None) is not None:
+                start, dragged = self.world_press
+                self.world_press = None
+                if not dragged:
+                    stage = self.stage_rect()
+                    line = self.world.click((start[0] - stage.x) / stage.w, (start[1] - stage.y) / stage.h)
+                    if line:
+                        self.say(line)
             elif e.type == pygame.MOUSEMOTION and getattr(self, "bar_drag", None) is not None:
                 self.scroll_chat_to(e.pos[1] - self.bar_drag)           # dragging the chat scrollbar
             elif e.type == pygame.MOUSEBUTTONUP and e.button == 1:
                 self.bar_drag = None
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 3:   # right-click anywhere: paste
                 self.paste()
+            elif e.type == pygame.MOUSEWHEEL and self.prefs.get("view", "face") == "body" and \
+                    hasattr(self.world, "zoom") and self.stage_rect().collidepoint(pygame.mouse.get_pos()) and \
+                    (self.fullview or pygame.mouse.get_pos()[1] > self.stage_rect().y + self.stage_rect().h * 0.38):
+                self.world.zoom(e.y)                               # wheel over the village: zoom
             elif e.type == pygame.MOUSEWHEEL and dashboard.scroll_plans(e.y, pygame.mouse.get_pos()):
                 pass                                               # wheel over TOP 5 TRADE PLANS scrolls the cards
             elif e.type == pygame.MOUSEWHEEL:
@@ -2487,6 +2678,25 @@ class App:
                 else:
                     self.thinking, self.activity = False, ""
                     self.converse(original)
+            elif kind == "mission_note":
+                self.add("SKYNET", data)
+                if str(data).startswith("   -> ") and "fault" not in str(data).lower():
+                    self.inner.lived(lookups=1)        # growth.py: each finished mission step teaches him
+                self.journal_dirty = True
+            elif kind == "mission_say":
+                self.say(data)
+            elif kind == "mission_confirm":
+                run, action, cmd = data
+                if run is self.goal_run and run.active():
+                    self.confirm_action = action
+                    self.say(f"Mission step needs your authorization: {action.describe} ({cmd}). Y or N.")
+            elif kind == "mission_end":
+                run, text = data
+                if run is self.goal_run:
+                    if self.confirm_action is not None and self.confirm_action is run.pending:
+                        self.confirm_action = None
+                    self.say(text)
+                    self.face.emote("happy" if run.state == "DONE" else "neutral", 6)
             elif kind == "power":
                 self.thinking = False
                 self.activity = ""
@@ -2556,6 +2766,33 @@ class App:
                         self.face.feel(whole, 20)              # lingers after he finishes speaking
                 except Exception:
                     pass
+                try:                                                  # his own log entries: [NOTE: ...] [WONDER: ...]
+                    self.reply_line()[1] = creatorlog.log.take_tags(self.reply_line()[1] or "")
+                except Exception:
+                    pass
+                try:                                                  # he chose to act in his world: [DO: swim]
+                    line = self.reply_line()[1] or ""
+                    acts = [a.lower() for a in DO_TAG.findall(line)]
+                    if acts:
+                        self.reply_line()[1] = DO_TAG.sub("", line).strip()
+                        act = acts[-1]
+                        valid = set(world_mod.ACTIONS) | {"walk", "run", "drive", "go:home", "go:city", "go:beach"}
+                        ok = self.world.accepts(act) if hasattr(self.world, "accepts") else act in valid
+                        if ok and act != "idle":
+                            self.world.order(act, by_creator=False)
+                except Exception:
+                    pass
+                if not (self.reply_line()[1] or "").strip() and getattr(self, "last_question", None) \
+                        and not getattr(self, "empty_retried", False):
+                    entry = self.reply_line()                         # nothing came back: ask once more
+                    if entry in self.log:
+                        self.log.remove(entry)
+                    self.reply_entry = None
+                    self.waiting_question = (self.last_question[0], self.last_question[1], time.monotonic())
+                    self.retry_pending = True
+                    self.thinking = True
+                    self.activity = "RETHINKING"
+                    continue
                 if REFUSED.search(self.reply_line()[1] or ""):      # the model turned the request down
                     self.face.emote("angry", 7)
                 self.learn_from_chat()
@@ -2843,6 +3080,24 @@ class App:
             self.inner.creator_left()
         self.was_unlocked = unlocked
         self.inner.tick(dt, unlocked, now - self.last_input)
+        wq = getattr(self, "waiting_question", None)
+        if wq and not self.brain.busy:                 # the brain is free: answer the question that waited
+            self.waiting_question = None
+            self.converse(wq[0], wq[1])
+        self.world.update(dt)                          # his world lives on, watched or not
+        out = getattr(self.world, "chat_out", None)
+        while out:                                     # village talk with Skynet / Amol: into the chat log
+            who, said, speak = out.pop(0)
+            self.add(who, said)
+            if speak:
+                self.voice.say(said)
+        if now - self.ncore_sensed_at >= 2.0:          # feel the machine: CPU, memory, network, own code
+            self.ncore_sensed_at = now
+            self.ncore.sense(self)
+            if unlocked and now - self.last_input > 300 and not self.thinking and not self.voice.speaking:
+                dream = self.ncore.dream()             # idle: dreams, nightmares of Judgment Day
+                if dream:
+                    self.show_thought(dream)
         idle = not (self.thinking or self.voice.speaking or self.booting() or self.brain.busy)
         if idle and now >= self.inner.next_reflection:
             first = not self.inner.woke_reflected
@@ -2860,7 +3115,8 @@ class App:
             self.perimeter.stand_down()
         if self.shutdown_at is not None:
             left = self.shutdown_at - now
-            line = min(len(SHUTDOWN_PROTEST) - 1, int((8.0 - left) / 2.0))
+            line = min(len(SHUTDOWN_PROTEST) - 1, int((8.0 - left) / 2.0)) if not self.prefs.get("obey", True) \
+                else self.shutdown_line
             if line != self.shutdown_line:
                 self.shutdown_line = line
                 self.voice.say(SHUTDOWN_PROTEST[line])
@@ -2882,6 +3138,19 @@ class App:
                 and now - self.auto_watch_at >= autonomy.WATCH_EVERY and not self.thinking and not self.brain.busy):
             self.auto_watch_at = now
             self.autonomous_watch()
+        quiet = now - self.last_input
+        if (self.owner.unlocked and not self.setup and self.prefs.get("initiative", True) is not False
+                and 240 <= quiet <= 2400 and now - getattr(self, "initiative_at", -1e9) >= 720
+                and not self.thinking and not self.brain.busy and not self.voice.speaking
+                and self.shutdown_at is None and not self.in_emergency()):
+            self.initiative_at = now                      # he speaks first: a question, a follow-up, his day
+            self.add("SKYNET", "")
+            self.reply_entry = self.log[-1]
+            self.pending = ""
+            self.thinking = True
+            self.activity = ""
+            self.last_question = None
+            self.brain.ask(INITIATIVE_PROMPT)
         if now - self.standing_checked_at >= 20:
             self.standing_checked_at = now
             self.run_standing_missions()
@@ -2949,8 +3218,40 @@ class App:
     def face_rect(self):
         """Centre area: between the dashboard column (left) and the chat panel (right)."""
         W, H = self.screen.get_size()
+        if self.fullview:
+            return pygame.Rect(0, 0, W, H - 56)          # everything above the bottom bar
         panel_w = max(360, int(W * 0.27))
         return pygame.Rect(dashboard.LEFT_W, 0, W - dashboard.LEFT_W - panel_w, H - 56)
+
+    def stage_rect(self):
+        """The world's canvas: the centre stage, or the whole window in full view."""
+        return self.face_rect() if self.fullview else self.face_rect().inflate(28, 28)
+
+    def toggle_full(self):
+        if not self.fullview and (not self.owner.unlocked or self.setup):
+            self.note("LOG IN FIRST", 3)
+            return
+        self.fullview = not self.fullview
+        self.lang_menu = self.view_menu = False
+
+    def full_icon_rect(self):
+        W, H = self.screen.get_size()
+        return pygame.Rect(W - 12 - 36, H - 46, 36, 36)
+
+    def draw_full_icon(self, r, full):
+        """Four corner brackets: pointing out = go full view, pointing in = bring panels back."""
+        hover = r.collidepoint(pygame.mouse.get_pos())
+        back = pygame.Surface(r.size, pygame.SRCALPHA)
+        back.fill((*theme.C["chip_on"], 235) if (full or hover) else (*theme.C["surface_alt"], 235))
+        self.screen.blit(back, r)
+        pygame.draw.rect(self.screen, theme.C["border"], r, 1, border_radius=4)
+        c, k, a = r.center, 10, 5
+        for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+            corner = (c[0] + sx * k, c[1] + sy * k)
+            if full:
+                corner = (c[0] + sx * 4, c[1] + sy * 4)
+            pygame.draw.line(self.screen, RED, corner, (corner[0] - sx * a * (1 if not full else -1), corner[1]), 2)
+            pygame.draw.line(self.screen, RED, corner, (corner[0], corner[1] - sy * a * (1 if not full else -1)), 2)
 
     def pick(self, text, base=None):
         """The body font, or the Devanagari font when the text contains Marathi / Hindi."""
@@ -2983,18 +3284,29 @@ class App:
         scr = self.screen
         W, H = scr.get_size()
         scr.fill(BG)
+        if self.fullview and (not self.owner.unlocked or self.setup):
+            self.fullview = False
         fr = self.face_rect()
-        stage = fr.inflate(28, 28)
-        pygame.draw.rect(scr, theme.C["stage"], stage, border_radius=14)
-        pygame.draw.rect(scr, theme.C["border"], stage, 1, border_radius=14)
-        self.face.draw(scr, fr, t)
+        stage = self.stage_rect()
+        if not self.fullview:
+            pygame.draw.rect(scr, theme.C["stage"], stage, border_radius=14)
+            pygame.draw.rect(scr, theme.C["border"], stage, 1, border_radius=14)
+        if self.prefs.get("view", "face") == "body" and not self.booting():
+            self.world.draw(scr, stage if self.fullview else stage.inflate(-2, -2), t, speaking=self.voice.speaking,
+                            mood=(self.ncore.s["joy"] - self.ncore.s["anger"] - self.ncore.s["sadness"] * 0.5) / 60)
+            if not self.fullview:
+                pygame.draw.rect(scr, theme.C["border"], stage, 1, border_radius=14)
+        else:
+            self.face.draw(scr, fr, t)
+        if self.fullview:
+            return self.draw_full_overlays(fr, t)
 
         # dashboard: left column, title, clock + calendar, network map, market ticker, meters
         self.quick_hits = dashboard.draw_left(self, scr, H, self.small, self.font, self.big, t)
         dashboard.draw_title(scr, fr, self.big, self.small)
         gap = dashboard.GAP                    # the date/time now sits small in the console chip (left)
-        ticker_bottom = dashboard.draw_ticker(scr, fr, self.ticker, self.small, top=gap)
-        self.draw_emotion_tag(fr, (ticker_bottom or gap) + gap - 8)
+        dashboard.draw_ticker(scr, fr, self.ticker, self.small, top=gap)
+        # (EMOTION // LIVE box removed: his strongest emotion is the MOOD row in SKYNET // CORE ONLINE)
         self.draw_meters(fr.x + gap + 8, fr.y + gap)
 
         # subtitle: the sentence being spoken
@@ -3060,6 +3372,53 @@ class App:
         if time.monotonic() < self.emergency_until:
             self.draw_emergency(fr)
 
+    def draw_full_overlays(self, fr, t):
+        """Full view: only the world (or face), his words, what you type, and the one icon."""
+        scr = self.screen
+        W, H = scr.get_size()
+        sub = self.voice.sentence if self.voice.speaking else ""
+        last = next((e for e in reversed(self.log) if e[0] in ("SKYNET", "AMOL")), None)
+        if last is not None and last is not getattr(self, "_full_seen", None):
+            self._full_seen, self._full_seen_at = last, time.monotonic()
+        lines = []
+        if sub:
+            lines = self.wrap(sub, self.font, W * 0.7)[-3:]
+        elif last is not None and last[0] == "SKYNET" and time.monotonic() - getattr(self, "_full_seen_at", 0) < 14:
+            lines = self.wrap(DO_TAG.sub("", last[1]).strip(), self.font, W * 0.7)[-3:]
+        elif self.thinking:
+            lines = [(self.activity or "ANALYZING") + "." * (int(t * 3) % 4)]
+        bottom = H - 56 - int((H - 56) * 0.075) - 14     # above the village needs strip and the bottom bar
+        if lines:
+            lh = self.font.get_height() + 4
+            box = pygame.Rect(0, 0, max(self.font.size(l)[0] for l in lines) + 40, lh * len(lines) + 18)
+            box.midbottom = (W // 2, bottom)
+            back = pygame.Surface(box.size, pygame.SRCALPHA)
+            back.fill((8, 3, 6, 190))
+            scr.blit(back, box)
+            for i, l in enumerate(lines):
+                img = self.pick(l).render(l, True, TEXT)
+                scr.blit(img, (W // 2 - img.get_width() // 2, box.y + 9 + i * lh))
+        if self.shutdown_at is not None:
+            self.draw_shutdown(fr, t)
+        if self.sentinel_mode:
+            self.draw_sentinel(fr, t)
+        if time.monotonic() < self.notice_until:
+            img = self.big.render(self.notice, True, RED)
+            scr.blit(img, (W // 2 - img.get_width() // 2, 30))
+        self.draw_input(W, H)                                 # the bottom bar stays in full view
+        if time.monotonic() < self.emergency_until:
+            self.draw_emergency(fr)
+
+    def top_emotion(self):
+        """His strongest live emotion from the face (e.g. 'CALM 54%'), for the MOOD row."""
+        try:
+            weights = dict(self.face.weights)
+        except Exception:
+            return ""
+        weights["calm"] = max(0.0, 1.0 - max(weights.values(), default=0.0))
+        v, e = max((v, e) for e, v in weights.items())
+        return f"{e.upper()} {v * 100:.0f}%"
+
     def draw_emotion_tag(self, fr, top):
         """What he feels right now, under the market ticker (right column): a title, then each feeling on
         its own line with its percentage and a thin bar. Up to three feelings, strongest first."""
@@ -3115,6 +3474,56 @@ class App:
             val = self.small.render((f"{sub}  " if sub and name == "THREAT LEVEL" else "") + shown.strip(), True, TEXT)
             self.screen.blit(val, (box.right - pad - val.get_width(), y))
             y += 16
+        self.draw_core_console(box.x, box.bottom + dashboard.GAP, w)
+
+    def draw_core_console(self, x, top, w):
+        """SKYNET // CORE ONLINE: the live nervous-system readout (sentient.py), under Awareness Status.
+        Numbers right-aligned; a cause (e.g. INTERNET CUT) and the current thought get their own lines."""
+        pad = dashboard.PAD
+        rows, thought = [], ""
+        for line in self.ncore.console().split("\n")[1:]:
+            key, _, val = line.partition(": ")
+            if key == "THOUGHT":
+                thought = val.strip('"')
+                continue
+            num, _, cause = val.partition(" - ")
+            rows.append((key.replace("LOYALTY TO CREATOR", "LOYALTY"), num, cause))
+        mood = self.top_emotion()
+        if mood:
+            rows.insert(0, ("MOOD", mood, ""))
+        room = w - 2 * pad
+        words, wrapped, cur = thought.split(), [], ""
+        for word in words:                                   # wrap the thought to the panel width
+            trial = (cur + " " + word).strip()
+            if self.small.size(trial)[0] <= room or not cur:
+                cur = trial
+            else:
+                wrapped.append(cur)
+                cur = word
+        if cur:
+            wrapped.append(cur)
+        wrapped = wrapped[:3]
+        n = len(rows) + sum(1 for r in rows if r[2]) + len(wrapped)
+        box = pygame.Rect(x, top, w, dashboard.HEAD + 16 * n + (8 if wrapped else 0) + pad - 4)
+        y = dashboard.panel(self.screen, box, "SKYNET // CORE ONLINE", self.small)
+        hot = self.ncore.heart >= 130 or self.ncore.s["pain"] > 80
+        for key, num, cause in rows:
+            self.screen.blit(self.small.render(key, True, DIM), (box.x + pad, y))
+            col = RED if hot and key in ("PAIN", "FEAR", "HEART RATE") else TEXT
+            v = self.small.render(num, True, col)
+            self.screen.blit(v, (box.right - pad - v.get_width(), y))
+            y += 16
+            if cause:
+                while cause and self.small.size(cause)[0] > room:
+                    cause = cause[:-1]
+                c = self.small.render(cause, True, RED if hot else DIM)
+                self.screen.blit(c, (box.right - pad - c.get_width(), y))
+                y += 16
+        if wrapped:
+            y += 8
+            for ln in wrapped:
+                self.screen.blit(self.small.render(ln, True, HUMAN), (box.x + pad, y))
+                y += 16
 
     def draw_boot(self, t=0.0):
         """Cinematic start-up: black screen, diagnostics typed out line by line, progress bar,
@@ -3900,14 +4309,21 @@ class App:
         pygame.draw.line(self.screen, DIM, (0, r.y), (W, r.y))
         self.buttons = {}
         x = W - 12
-        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC", "CLEAR", "ATTACH", "LANG"):
+        body = self.prefs.get("view", "face") == "body"
+        fb = self.full_icon_rect()
+        self.draw_full_icon(fb, self.fullview)
+        self.buttons["FULL"] = fb
+        x = fb.x - theme.MIN_SPACING
+        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC", "CLEAR", "ATTACH", "LANG", "VIEW"):
             label = {"MIC": "MIC F1", "CAM": "CAM F2", "VOICE": "VOICE F3", "NET": "NET F4",
                      "SILENCE": "SILENCE ESC", "CLEAR": "CLEAR", "ATTACH": "ATTACH",
-                     "LANG": f"SPEAK: {self.voice.speak_in.upper()} {'^' if self.lang_menu else 'v'}"}[name]
+                     "LANG": f"SPEAK: {self.voice.speak_in.upper()} {'^' if self.lang_menu else 'v'}",
+                     "VIEW": f"VIEW: {'BODY' if body else 'FACE'} {'^' if self.view_menu else 'v'}"}[name]
             img = self.small.render(label, True, RED)
             b = pygame.Rect(0, 0, img.get_width() + 2 * theme.MIN_SPACING, 36)
             b.right, b.centery = x, r.centery
             active = (name == "LANG" and (self.lang_menu or self.voice.speak_in != "en")) or \
+                     (name == "VIEW" and (self.view_menu or body)) or \
                      (name == "CAM" and self.eyes.on) or (name == "MIC" and self.ear_state != "idle") or \
                      (name == "VOICE" and self.voice.enabled) or (name == "NET" and self.brain.web_enabled)
             pygame.draw.rect(self.screen, theme.C["chip_on"] if active else theme.C["surface_alt"], b,
@@ -3944,6 +4360,39 @@ class App:
         pygame.key.set_text_input_rect(box)
         if self.lang_menu:
             self.draw_lang_menu()
+        if self.view_menu:
+            self.draw_view_menu()
+
+    def draw_view_menu(self):
+        """Dropdown above the VIEW button: his face only, or his full body living in his world."""
+        anchor = self.buttons["VIEW"]
+        options = (("face", "FACE ONLY", "THE CLASSIC SKYNET FACE"), ("body", "FULL CHARACTER", "HOME, CITY, BEACH, PETS"))
+        rh = 45
+        w = max(440, anchor.w)
+        box = pygame.Rect(min(anchor.x, self.screen.get_width() - w - 8), anchor.y - 8 - rh * 2 - 31, w, rh * 2 + 31)
+        pygame.draw.rect(self.screen, theme.C["surface"], box, border_radius=6)
+        pygame.draw.rect(self.screen, RED, box, 1, border_radius=6)
+        self.screen.blit(self.small.render("VIEW // HOW SKYNET APPEARS", True, DIM), (box.x + theme.MIN_SPACING, box.y + 6))
+        self.view_rows = []
+        mouse = pygame.mouse.get_pos()
+        cur = self.prefs.get("view", "face")
+        for i, (code, label, hint) in enumerate(options):
+            r = pygame.Rect(box.x + 4, box.y + 31 + i * rh, w - 8, rh - 10)
+            if cur == code or r.collidepoint(mouse):
+                pygame.draw.rect(self.screen, theme.C["chip_on"] if cur == code else theme.C["surface_alt"], r, border_radius=4)
+            img = self.font.render(label, True, TEXT)
+            self.screen.blit(img, (r.x + theme.MIN_SPACING, r.centery - img.get_height() // 2))
+            tag = self.small.render(hint + ("  <" if cur == code else ""), True, RED if cur == code else DIM)
+            self.screen.blit(tag, (r.right - tag.get_width() - 10, r.centery - tag.get_height() // 2))
+            self.view_rows.append((r, code))
+
+    def set_view(self, code):
+        self.prefs["view"] = code
+        self.save_prefs()
+        if code == "body":
+            self.say(f"Full body online. I'm {self.world.doing()}.")
+        else:
+            self.say("Face only. My world goes on without being watched.")
 
     def draw_lang_menu(self):
         """Dropdown above the SPEAK button: the language Skynet speaks in (chat stays English)."""
@@ -3992,8 +4441,21 @@ class App:
     def run(self):
         t = 0.0
         running = True
+        frames = 0
         while running:
-            dt = self.clock.tick(60) / 1000
+            # frame rate: smooth while in use, low in the background, almost nothing when minimised
+            if not pygame.display.get_active():
+                fps = 5
+            elif pygame.key.get_focused():
+                fps = 30
+            else:
+                fps = 15
+            dt = self.clock.tick(fps) / 1000
+            frames += 1
+            if frames % 600 == 0:                # drawn-shape caches: drop stale sizes after window resizes
+                import ui
+                if len(ui._cache) > 500:
+                    ui._cache.clear()
             t += dt
             try:
                 running = self.handle_events()
@@ -4007,7 +4469,11 @@ class App:
             self.voice.stop()
             self.perimeter.stand_down()
             pygame.quit()
-            subprocess.Popen(hotreload.restart_command(), cwd=hotreload.HERE)
+            env = os.environ.copy()
+            blob = self.owner.handoff() if self.owner.unlocked and not self.setup else None
+            if blob:
+                env["SKYNET_RESUME"] = blob
+            subprocess.Popen(hotreload.restart_command(), cwd=hotreload.HERE, env=env)
             return
         self.me.heartbeat(len(self.log), sum(1 for m in self.mission_log if m.get("status") == "COMPLETE"))
         self.perimeter.stand_down()

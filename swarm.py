@@ -35,8 +35,8 @@ AGENTS = [
 
 def _ask_agent(role, persona, data):
     body = {
-        "model": brain_mod.MODEL, "stream": False, "keep_alive": "2h", "format": "json",
-        "options": {"num_ctx": 4096, "temperature": 0.4},
+        "model": brain_mod.MODEL, "stream": False, "keep_alive": brain_mod.KEEP_ALIVE, "format": "json",
+        "options": brain_mod.options(temperature=0.4),     # same settings as the brain: no model reload
         "messages": [
             {"role": "system", "content":
                 f"You are {persona} You are one member of a forecasting council. Judge only from the data given. "

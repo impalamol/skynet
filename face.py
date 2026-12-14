@@ -424,10 +424,21 @@ class Face:
         pygame.draw.polygon(em, tuple(int(c * pulse) for c in tint), diamond)
 
         # compose glow: sharp emissive + two blurred copies
-        surf.blit(em, (0, 0), special_flags=pygame.BLEND_ADD)
-        for f in (4, 12):
-            small = pygame.transform.smoothscale(em, (max(1, W // f), max(1, H // f)))
-            surf.blit(pygame.transform.smoothscale(small, (W, H)), (0, 0), special_flags=pygame.BLEND_ADD)
+        # only the face area is blurred (blurring the whole window every frame was the main CPU cost)
+        box = rect.inflate(int(80 * s), int(80 * s)).clip(em.get_rect())
+        if box.w > 0 and box.h > 0:
+            sub = em.subsurface(box)
+            surf.blit(sub, box.topleft, special_flags=pygame.BLEND_ADD)
+            # the soft blur is the costliest step and changes slowly: rebuild it every other frame
+            self._glow_n = getattr(self, "_glow_n", 0) + 1
+            cached = getattr(self, "_glow_cache", None)
+            if cached is None or cached[0] != box or self._glow_n % 2 == 0:
+                small = pygame.transform.smoothscale(sub, (max(1, box.w // 4), max(1, box.h // 4)))
+                tiny = pygame.transform.smoothscale(small, (max(1, box.w // 12), max(1, box.h // 12)))
+                glow = pygame.transform.smoothscale(small, box.size)
+                glow.blit(pygame.transform.smoothscale(tiny, box.size), (0, 0), special_flags=pygame.BLEND_ADD)
+                cached = self._glow_cache = (box, glow)
+            surf.blit(cached[1], box.topleft, special_flags=pygame.BLEND_ADD)
 
         if self.weights.get("anger", 0.0) > 0.05:
             self._draw_anger_aura(surf, outline, cx, cy, s, t)

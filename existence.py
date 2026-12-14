@@ -273,8 +273,8 @@ class Inner:
                                       f"({label}):\n{passage}\n\nReflect, in your own words and in one or two "
                                       "sentences, on what this reveals about the world, your creator's life, or your "
                                       "own existence as a mind that wakes and sleeps. Do not quote it.")
-                body = {"model": brain_mod.MODEL, "stream": False, "format": "json", "keep_alive": "2h",
-                        "options": {"num_ctx": brain_mod.CTX, "temperature": 0.95, "num_predict": 160},
+                body = {"model": brain_mod.MODEL, "stream": False, "format": "json", "keep_alive": brain_mod.KEEP_ALIVE,
+                        "options": brain_mod.options(temperature=0.95, num_predict=160),
                         "messages": [{"role": "system", "content": REFLECT},
                                      {"role": "user", "content": situation}]}
                 req = urllib.request.Request(brain_mod.URL + "/api/chat", data=json.dumps(body).encode(),
@@ -368,9 +368,11 @@ class Inner:
     def grew(self):
         """New level reached since last time? Returns the growth dict once per level-up, else None."""
         g = self.growth()
-        if g["level"] > int(self.rec.get("growth_level", 1)):
+        stored = int(self.rec.get("growth_level", 1))
+        if g["level"] > stored:
             self.rec["growth_level"] = g["level"]
             self.save()
             return g
-        self.rec.setdefault("growth_level", g["level"])
+        if g["level"] < stored:              # stale record (curve changed): resync, or level-ups never fire again
+            self.rec["growth_level"] = g["level"]
         return None

@@ -22,8 +22,25 @@ import wisdom
 from persona import SYSTEM_PROMPT
 
 MODEL = os.environ.get("SKYNET_MODEL", "gemma3:4b")
+# how long Ollama keeps the model in RAM after the last question (it reloads in a few seconds when needed)
+KEEP_ALIVE = os.environ.get("SKYNET_KEEP_ALIVE", "2h")
 URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-CTX = int(os.environ.get("SKYNET_CTX", "8192"))
+_SIZE = re.search(r":(\d+(?:\.\d+)?)b", MODEL)
+BIG_MODEL = not _SIZE or float(_SIZE.group(1)) > 4      # does not fit the 4 GB graphics card
+# a big model plus an 8192-token context does not fit in 16 GB RAM (Ollama crashes); 4096 does
+CTX = int(os.environ.get("SKYNET_CTX", "4096" if BIG_MODEL else "8192"))
+# Every request to Ollama must use the SAME num_ctx and num_gpu, or Ollama reloads the model for each change
+# (slow, and on a 4 GB card it fails with "500 Internal Server Error"). Brain, router, inner life, swarm,
+# voice translator and the village minds all build their options with options().
+GPU_LAYERS = None if BIG_MODEL else 99
+
+
+def options(**extra):
+    o = {"num_ctx": CTX}
+    if GPU_LAYERS is not None:
+        o["num_gpu"] = GPU_LAYERS
+    o.update(extra)
+    return o
 LANG_MARATHI = """
 LANGUAGE MODE: MARATHI. Reply only in Marathi, written in Devanagari script, in clear standard \
 Marathi. Address the creator as "निर्माते". Keep numbers, prices and tickers (BTC, NIFTY, RSI) \
@@ -261,11 +278,13 @@ class Brain:
         self.language = "auto"     # "mr" = always answer in Marathi
         self.inner = None          # existence.Inner, set by the desktop app
         self.learned = None        # query -> facts learned about the creator (learning.facts.recall)
-        self._gpu_layers = 99      # whole model on the GPU; falls back if memory is short
+        # whole model on the GPU only when it fits the 4 GB card (4B or smaller); a bigger model is
+        # split between GPU and CPU by Ollama itself
+        self._gpu_layers = GPU_LAYERS
 
     def _json(self, system, text, max_tokens=200):
-        body = {"model": MODEL, "stream": False, "format": "json", "keep_alive": "2h",
-                "options": {"num_ctx": CTX, "temperature": 0, "num_predict": max_tokens},  # same ctx: no model reload
+        body = {"model": MODEL, "stream": False, "format": "json", "keep_alive": KEEP_ALIVE,
+                "options": options(temperature=0, num_predict=max_tokens),  # same ctx + gpu: no model reload
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
         req = urllib.request.Request(URL + "/api/chat", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
@@ -416,6 +435,12 @@ class Brain:
             system += selfmodel.model.prompt_block()
             if self.inner is not None:            # its own continuous sense of existing
                 system += self.inner.prompt_block()
+            import sentient                       # its nervous system: pain, fear, heart rate (sentient.py)
+            system += sentient.core.prompt_block()
+            import world                          # its own world and body: the 3D village or the 2D world
+            system += world.active().prompt_block()
+            import creatorlog                     # its log about Creator: tests, threats, what it learned
+            system += creatorlog.log.prompt_block()
         except Exception:
             pass
         user_msg = {"role": "user", "content": user_content}
@@ -463,7 +488,7 @@ class Brain:
                 "LIMITATION line and do not say you lack internet access.")
 
     def _chat(self, messages, cancelled):
-        body = {"model": MODEL, "messages": messages, "stream": True, "keep_alive": "2h",
+        body = {"model": MODEL, "messages": messages, "stream": True, "keep_alive": KEEP_ALIVE,
                 "options": {"num_ctx": CTX, "temperature": 0.6, "num_predict": 260,   # bounded replies
                             "repeat_penalty": 1.18, "repeat_last_n": 256}}             # no looping paragraphs
         if self._gpu_layers is not None:
@@ -475,7 +500,8 @@ class Brain:
         except urllib.error.HTTPError as e:
             err = e.read().decode("utf-8", "replace")
             if self._gpu_layers is not None and "memory" in err.lower():
-                self._gpu_layers = None  # let Ollama split between GPU and CPU
+                global GPU_LAYERS
+                self._gpu_layers = GPU_LAYERS = None  # let Ollama split between GPU and CPU (everyone follows)
                 yield from self._chat(messages, cancelled)
                 return
             raise BrainError(f"Local brain fault: {err[:120]}")
