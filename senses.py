@@ -377,8 +377,8 @@ class Voice:
             return cache[key]
         import json
         import urllib.request
-        body = {"model": brain_mod.MODEL, "stream": False, "keep_alive": "2h",
-                "options": {"num_ctx": brain_mod.CTX, "temperature": 0, "num_predict": 400},
+        body = {"model": brain_mod.MODEL, "stream": False, "keep_alive": brain_mod.KEEP_ALIVE,
+                "options": brain_mod.options(temperature=0, num_predict=400),
                 "messages": [{"role": "system", "content": self.TRANSLATE.format(name=self.SPEAK_LANGUAGES[lang])},
                              {"role": "user", "content": text}]}
         req = urllib.request.Request(brain_mod.URL + "/api/chat", data=json.dumps(body).encode(),
@@ -654,7 +654,7 @@ class Eyes:
                         events.put(("human", False))
                     seen = False
                 self.frame = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
-                time.sleep(0.03)
+                time.sleep(0.1)                 # ~10 face checks a second is plenty and spares the CPU
         finally:
             cap.release()
             self.face = self.box = self.frame = None

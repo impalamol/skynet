@@ -1,7 +1,7 @@
 """Files for Skynet: uploads, drag-and-drop, and long pasted text.
 
 - Text-like files, PDF and Word (.docx) are read as text; images are sent to the vision model
-  (gemma3:4b can look at pictures, e.g. a chart screenshot).
+  (gemma3 can look at pictures, e.g. a chart screenshot).
 - The brain holds about 20,000 characters at once. Larger files are split into chunks and the
   parts most relevant to the question are used; Skynet is told that it saw excerpts only.
 - Files are read locally. Nothing is uploaded anywhere.

@@ -21,3 +21,4 @@ PySocks>=1.7            # silences a urllib3 SOCKS warning at startup
 faster-whisper>=1.0     # local speech-to-text: times each lyric line to the singing
 google-api-python-client>=2.100
 google-auth-oauthlib>=1.2
+moderngl>=5.8          # Skynet's 3D village (village.py / gfx3d.py); without it the 2D world is used

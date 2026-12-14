@@ -38,7 +38,7 @@ KEEP = 7
 FOLDER_NAME = "SkynetBackup"
 LATEST = "skynet-latest.skynetbk"
 
-MEMORY_FILES = ("journal.enc", "existence.json", "self.json", "learning.json", "prefs.json", "alerts.json",
+MEMORY_FILES = ("journal.enc", "existence.json", "sentient.json", "world.json", "village.json", "creator-log.enc", "self.json", "learning.json", "prefs.json", "alerts.json",
                 "paper.json", "notifications.json", "owner.json")
 CODE_PATTERNS = ("*.py", "requirements.txt", "README.md", ".gitignore", ".gitattributes")
 SKIP_DIRS = {"__pycache__", ".git", "chrome-profile", "screenshots", "restored", "Claude outputs"}

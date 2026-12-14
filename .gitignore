@@ -43,3 +43,11 @@ assets/
 
 # emergency photos and video of incidents: private, never pushed
 evidence/
+sentient.json
+world.json
+world.json.tmp
+village.json
+village.json.tmp
+village-log.txt
+creator-log.enc
+creator-log.enc.tmp
