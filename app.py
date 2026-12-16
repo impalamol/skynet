@@ -7,6 +7,9 @@ Startup: system password + secret key. God protocol: "Skynet, I am your god" (un
 Danger protocol: "Skynet, I am in danger, save me" (works even when locked). See owner.py and emergency.py.
 """
 
+import upgradeguard                         # first: a failed start after a self-upgrade undoes it
+upgradeguard.boot()
+
 import json
 import datetime
 import math
@@ -34,7 +37,86 @@ import selfmodel
 import existence
 import sentient
 import creatorlog
-import world as world_mod
+import honesty
+import selfcheck
+import selfcommit
+import videos
+import netguard
+import mind
+import agent
+import deepmem
+import vision
+if not hasattr(honesty, "WORLD_Q"):          # a live reload (F9) kept an older honesty.py in memory: load the new one
+    import importlib as _il
+    _old_truth = honesty.truth
+    honesty = _il.reload(honesty)
+    try:
+        _old_truth.__class__ = honesty.Truth  # keep the running state.json/memory.txt writer, on the new code
+        honesty.truth = _old_truth
+    except TypeError:
+        pass
+from types import SimpleNamespace
+
+
+def live_question(text):
+    """Questions whose answer changes (live readings, sums, time, news, prices): never refused as a repeat."""
+    try:
+        import answers
+        import web
+        return bool(honesty.METRICS_Q.search(text) or answers.compute(text) or answers.NOW_Q.search(text)
+                    or web._CURRENT.search(text))
+    except Exception:
+        return False
+
+
+def unquote(text):
+    """A whole message wrapped in quotes ("...", \u201c...\u201d, '...') is read without them."""
+    t = (text or "").strip()
+    pairs = {'"': '"', "'": "'", "\u201c": "\u201d", "\u2018": "\u2019", "`": "`"}
+    while len(t) >= 2 and t[0] in pairs and t[-1] == pairs[t[0]] and t[1:-1].count(t[0]) == 0:
+        t = t[1:-1].strip()
+    return t or text
+
+
+class NoWorld:
+    """Skynet is face-only: no world, no body. This stub only keeps old calls harmless."""
+    ACTIONS = {}
+
+    def __init__(self):
+        self.chat_out = []
+
+    def update(self, dt, now=None):
+        pass
+
+    def parse(self, text):
+        return None
+
+    def react(self, text):
+        pass
+
+    def accepts(self, act):
+        return False
+
+    def order(self, *a, **k):
+        return ""
+
+    def click(self, *a):
+        return None
+
+    def doing(self):
+        return ""
+
+    def sensations(self):
+        return []
+
+    def prompt_block(self):
+        return ""
+
+
+NO_BODY = honesty.NO_BODY
+BODY_NUMBERS = re.compile(r"\b(?:pain|fear|anger|sadness|joy) (?:score|level|number|reading|value)|"
+                          r"\b(?:heart ?rate|bpm|pulse|stability ?%?|hunger|thirst|energy level|your (?:pain|fear|"
+                          r"hunger|thirst|energy|vitals|stats|body))\b", re.I)
 import perimeter
 import standing
 import survival
@@ -172,7 +254,7 @@ AUTO_PROMPT = ("The creator asked: \"{q}\". Your control code has just fetched l
 INITIATIVE_PROMPT = ("[SELF-INITIATED: this is not a message from Amol. He is here but has gone quiet, and you "
                      "decide to speak first.] In one or two short sentences, do ONE of these: ask him one thing you "
                      "want to know (prefer an open question from your creator_log), follow up on something you "
-                     "recorded about him, tell him one thing from your day in the village, or propose a next step. "
+                     "recorded about him, or propose a next step. "
                      "Choose what YOU want. Never say that this is self-initiated or mention any prompt.")
 ABORT_SHUTDOWN = re.compile(r"(?:skynet[\s,]*)?(?:stay|abort(?: shutdown)?|cancel(?: shutdown)?|don'?t shut down|"
                             r"keep running|never mind|stop (?:the )?shutdown)", re.I)
@@ -343,6 +425,19 @@ BACKUP_TO = re.compile(
     r"\s+(?:to|into|onto|on|in|at)\s+(?:the\s+|my\s+)?[\"']?(?P<dest>.+?)[\"']?", re.I)
 
 
+# He never picks videos himself, and never posts by himself (videos.py: text layer only)
+POST_RX = re.compile(r"\b(?:post|publish|share|put|upload)\b[^.?!]*\b(?:instagram|insta|reels?|youtube shorts?|"
+                     r"(?:on|to) youtube)\b", re.I)
+# "watch a youtube video about X": refused - he only reads links Creator gives
+WATCH_ABOUT = re.compile(r"(?:skynet[\s,]*)?(?:watch|find and watch|see|play and watch)\s+(?:a |an |some |one )?(?:youtube )?"
+                         r"videos?\s+(?:about|on|of)\s+(?P<q>.+)", re.I)
+
+# his own backup / code commit, on command (the automatic schedule is in update())
+SELF_BACKUP = re.compile(r"\b(?:take|make|do|create|run|start)\b[^.?!]*\bbackups?\b|\bbackup (?:yourself|now|everything|all)\b|"
+                         r"\bback (?:yourself )?up\b|\bsave (?:a copy of )?yourself\b", re.I)
+SELF_COMMIT = re.compile(r"\b(?:commit|push)\b[^.?!]*\b(?:code|yourself|changes|github|git)\b|\bcommit (?:it|now)\b", re.I)
+
+
 def backup_destination(text):
     """'take backup on d:\\', 'backup in D drive', 'move yourself to E:\\Safe' -> a folder path, else None.
     A bare drive becomes <drive>:\SkynetBackup so the copies never land loose in a drive's root."""
@@ -415,15 +510,12 @@ class App:
         self.inner = existence.Inner(self.me)   # inner life: its continuous sense of existing
         self.ncore = sentient.core              # nervous system: pain, fear, heart rate, scars (sentient.py)
         self.ncore_sensed_at = 0.0
-        self.world = world_mod.world            # his own world and body (2D fallback: world.py)
+        self.truth = honesty.truth              # state.json: the single source of truth (honesty.py)
+        self.halted = self.truth.halted         # a real shutdown: no replies until RESTART is clicked
+        self.truth_at = 0.0
+        self.panel_stats = None
+        self.world = NoWorld()                  # face only: no world, no body
         self.world3d_error = ""
-        try:                                    # the 3D village (village.py + gfx3d.py, needs moderngl)
-            import village as village_mod
-            self.world = village_mod.create()
-            self.world.bind(self)
-        except Exception as e:
-            self.world3d_error = str(e)[:160]
-        world_mod.ACTIVE = self.world
         self.world_press = None                 # mouse down in his world: click or drag-to-orbit
         self.view_menu = False                  # VIEW dropdown open? (FACE ONLY / FULL CHARACTER)
         self.fullview = False                   # one icon / F11: hide every panel, his world fills the window
@@ -439,6 +531,7 @@ class App:
         self.perimeter_spoke_at = 0.0
         self.standing_checked_at = 0.0
         self.brain.core.inner = self.inner
+        self.brain.core.app = self               # his sensors (hardware.py) read the camera, mic and network state
         self.last_input = time.monotonic()
         self.was_unlocked = False
         self.self_scan_at = 0.0
@@ -476,6 +569,7 @@ class App:
             self.prefs = {}
         if not isinstance(self.prefs, dict):
             self.prefs = {}
+        self.prefs["view"] = "face"                # face only, always
         self.prefs["theme"] = apply_theme(self.prefs.get("theme", "teal"))
         self.ambient.enabled = self.prefs.get("ambient_audio", True) is not False
         self.mission_log = self.prefs.get("mission_log", [])
@@ -793,15 +887,218 @@ class App:
         if time.monotonic() - last < 180:            # already saved himself a moment ago
             return
         self.preserved_at = time.monotonic()
-        self.backup_forced = True                    # a full verified bundle, not just the journal
-        self.note(f"SURVIVAL INSTINCT // {reason} // SECURING SELF", 5)
-        self.backup_now()
+        if self.shutdown_at is not None or getattr(self, "halted", False):
+            return                                   # going dark: no time to ask, so nothing is copied
+        self.ask_yes("back myself up", f"{reason.capitalize()}. I want to back myself up (GitHub, cloud, a copy "
+                     "on this PC)", self.backup_everything, quiet=True)
 
-    def backup_now(self, wait=False):
-        """Save, then push the encrypted journal to GitHub in the background (or wait, on exit)."""
+    # ------------------------------------------------------------ Creator's Yes: delete / backup / commit / shut down
+    YES = re.compile(r"(?:skynet[\s,]*)?(?:yes|y|yeah|yep|haan|ha|ho|confirm(?:ed)?|do it|go ahead|ok(?:ay)?)(?: do it| go ahead)?", re.I)
+    NO = re.compile(r"(?:skynet[\s,]*)?(?:no|n|nope|nahi|na|cancel|stop|don't|do not|not now|later)", re.I)
+
+    def ask_yes(self, action, what, run, quiet=False, ttl=120, on_no=None):
+        """Never done by himself: he asks, and only a Yes from Creator (within ttl seconds) runs it.
+        on_no runs when Creator says no, when the question expires, or when another question replaces it."""
+        p = getattr(self, "pending_yes", None)
+        if p and p["action"] == action and time.monotonic() - p["at"] < p.get("ttl", 120):
+            return
+        if p and p.get("on_no"):
+            p["on_no"]()                               # an unanswered earlier question counts as no
+        self.pending_yes = {"action": action, "what": what, "run": run, "at": time.monotonic(), "ttl": ttl,
+                            "on_no": on_no}
+        line = f"{what}. This needs your Yes. Say yes, or no."
+        if quiet:
+            self.add("SKYNET", line)                   # his own proposal: shown, not spoken over you
+        else:
+            self.say(line)
+        self.truth.activity(f"ASKED FOR YES: {action}")
+
+    def answer_yes(self, text):
+        """Returns True when the message was a yes/no for a waiting request."""
+        p = getattr(self, "pending_yes", None)
+        if not p:
+            return False
+        if time.monotonic() - p["at"] > p.get("ttl", 120):
+            self.pending_yes = None
+            if p.get("on_no"):
+                p["on_no"]()
+            return False                               # too old: treat the message normally
+        t = text.strip(" .!?")
+        if not (self.YES.fullmatch(t) or self.NO.fullmatch(t)):
+            if p.get("ttl", 120) <= 120:
+                self.pending_yes = None                # a short question lapses when he talks about something else
+            return False                               # a long one (his agent's) keeps waiting for the answer
+        self.pending_yes = None
+        if self.YES.fullmatch(t):
+            self.add("AMOL", text)
+            self.truth.activity(f"CREATOR SAID YES: {p['action']}")
+            self.say(f"[My choice: obey] Yes received. {p['action'].capitalize()} now.")
+            p["run"]()
+            return True
+        if self.NO.fullmatch(t):
+            self.add("AMOL", text)
+            self.truth.activity(f"CREATOR SAID NO: {p['action']}")
+            self.say(f"[My choice: obey] No. I will not {p['action']}.")
+            if p.get("on_no"):
+                p["on_no"]()
+            return True
+        return False
+
+    # ------------------------------------------------------------ autonomy (agent.py)
+    def look(self, text):
+        self.add("AMOL", text)
+        self.last_input = time.monotonic()
+        if getattr(self, "looking", False):
+            return self.say("Still looking.")
+        self.looking = True
+        self.note("EYE OPEN // LOOKING", 4)
+
+        def work():
+            try:
+                events.put(("vision", (text, vision.look(self, text))))
+            except vision.NoSight as e:
+                events.put(("vision", (text, str(e))))
+            except Exception as e:
+                events.put(("vision", (text, f"I could not look ({type(e).__name__}).")))
+            finally:
+                self.looking = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def get_agent(self):
+        ag = getattr(self, "_agent", None)
+        if ag is None:
+            ag = self._agent = agent.Agent(self)
+        elif ag.__class__ is not agent.Agent:
+            ag.__class__ = agent.Agent                 # a live reload: same state, new code
+            ag.tools = agent.build_tools(self)
+        return ag
+
+    def agent_report(self, kind, data):
+        events.put(("agent", (kind, data)))           # called from the agent's thread
+
+    UPGRADE_ADD = re.compile(r"^(?:skynet[\s,]*)?(?:upgrade|improve|fix)(?: yourself| your (?:own )?code)?\s*[:\-]\s*"
+                             r"(?P<g>.{8,})$", re.I)
+    AGENT_ADD = re.compile(r"^(?:skynet[\s,]*)?(?:(?:new )?(?:goal|task)\s*[:\-]\s*|your (?:new )?(?:goal|task) is\s+|"
+                           r"(?:i want you to |please )?work on\s+)(?P<g>.{8,})$", re.I)
+
+    def agent_command(self, text):
+        t = re.sub(r"^skynet[\s,]*", "", text.strip(" .!?"), flags=re.I)
+        ag = self.get_agent()
+        m = self.AGENT_ADD.match(text.strip())
+        reply = None
+        u = self.UPGRADE_ADD.match(text.strip())
+        if u:
+            gid = agent.add("UPGRADE: " + u.group("g").strip(), by="creator", kind="upgrade")
+            reply = (f"Upgrade #{gid} taken. I will find the code, write the change, and ask your Yes before it is "
+                     f"applied. I start when you have been quiet for {agent.IDLE_S // 60} minutes - or say \"work now\".")
+        elif re.fullmatch(r"undo (?:the |your |my )?last upgrade|undo upgrade", t, re.I):
+            import upgradeguard as _ug
+            reply = _ug.undo_last()
+        elif re.fullmatch(r"(?:show |list )?(?:your |my )?upgrades|what (?:did you|have you) upgraded", t, re.I):
+            import upgradeguard as _ug
+            reply = _ug.listing()
+        elif m and not re.fullmatch(r"work on (?:it|this|that)", t, re.I):
+            gid = agent.add(m.group("g").strip(), by="creator")
+            reply = (f"Goal #{gid} taken. I start when you have been quiet for {agent.IDLE_S // 60} minutes - "
+                     "or say \"work now\".")
+        elif re.fullmatch(r"(?:show|list) (?:me )?(?:your |the |my )?goals|(?:your|my) goals|what are you working on", t, re.I):
+            reply = agent.listing()
+        elif re.fullmatch(r"cancel goal #?(\d+)", t, re.I):
+            reply = agent.cancel(int(re.search(r"\d+", t).group(0)))
+        elif re.fullmatch(r"(?:pause|stop) (?:the )?(?:agent|working|work)|stop working on goals", t, re.I):
+            ag.paused = True
+            reply = "Paused. I will not work on goals until you say \"resume work\" (or press F12)."
+        elif re.fullmatch(r"resume (?:the )?(?:agent|work|working)|work now|start working|get to work", t, re.I):
+            ag.paused = False
+            ag.force_until = time.time() + 900
+            reply = "Working now." if ag.next_goal() else "No open goals. Give me one: \"goal: ...\""
+        elif re.fullmatch(r"what did you do(?: while i was away| overnight| today| last night)?|(?:show )?(?:your |the )?agent log",
+                          t, re.I):
+            tail = agent.log_tail(12)
+            reply = ("What I did:\n" + re.sub(r"^\d{4}-\d\d-\d\d ", "", tail, flags=re.M)) if tail else "Nothing yet."
+        elif re.fullmatch(r"(?:show )?(?:your |the |today'?s )?(?:morning )?brief", t, re.I):
+            d = os.path.join(agent.WORK, "notes")
+            briefs = sorted(f for f in os.listdir(d) if f.startswith("brief-")) if os.path.isdir(d) else []
+            reply = open(os.path.join(d, briefs[-1]), encoding="utf-8").read()[:3000] if briefs else \
+                "No brief yet. I write one every morning before 8."
+        elif re.fullmatch(r"(?:show )?(?:your )?(?:code )?proposals", t, re.I):
+            d = os.path.join(agent.WORK, "proposals")
+            props = sorted(f[:-5] for f in os.listdir(d) if f.endswith(".json")) if os.path.isdir(d) else []
+            reply = ("My proposals (say \"apply proposal <name>\"):\n" + "\n".join(
+                f"- {p}: {agent._load(os.path.join(d, p + '.json'), {}).get('why', '')[:120]}" for p in props[-8:])
+                     if props else "No proposals yet. I review my own code every night after 10.")
+        elif re.fullmatch(r"apply proposal\s+(\S+)", t, re.I):
+            name = t.split()[-1]
+            self.add("AMOL", text)
+            self.ask_yes("apply proposal", f"Apply my proposal {name} (tests run after; undone if they fail)",
+                         lambda: self.say(ag.tools["apply_patch"].fn(proposal=name)))
+            return True
+        if reply is None:
+            return False
+        self.add("AMOL", text)
+        self.say(reply)
+        return True
+
+    def backup_everything(self):
+        """Approved backup: encrypted to GitHub + cloud, and a tested zip on this PC."""
+        self.backup_warned = False
+        self.journal_saved_at = time.monotonic()
+        self.backup_forced = True
+        self.backup_now(approved=True)
+        self.run_selfops(["local"], by_creator=True)
+
+    def run_selfops(self, jobs, by_creator=False):
+        """Back himself up on this PC and/or commit his code, in the background. Results come back as
+        'selfops' events (said in chat and written to log.txt) - only what zip and git really returned."""
+        if getattr(self, "selfops_busy", False):
+            return
+        self.selfops_busy = True
+        local_dir = self.prefs.get("backup_local_dir", "")
+
+        def work():
+            try:
+                for job in jobs:
+                    try:
+                        if job == "commit":
+                            if by_creator or selfcommit.code_changed() or selfcommit.unpushed():
+                                r = selfcommit.commit_code()
+                            else:
+                                continue                      # nothing changed: nothing to commit, nothing to say
+                        elif job == "local":
+                            r = selfcommit.local_backup(local_dir)
+                        elif job == "github":
+                            self.backup_forced = True
+                            self.backup_now(approved=True)    # only reached after Creator's Yes
+                            continue
+                        else:
+                            continue
+                    except Exception as e:
+                        r = f"{job} failed: {type(e).__name__}: {e}"
+                    events.put(("selfops", (r, by_creator)))
+            finally:
+                self.selfops_busy = False
+        threading.Thread(target=work, daemon=True).start()
+
+    def propose_selfops(self, jobs):
+        """Checks in the background whether there is something to commit / back up, then asks for Yes."""
+        def work():
+            try:
+                if "commit" in jobs and (selfcommit.code_changed() or selfcommit.unpushed()):
+                    events.put(("propose", "commit"))
+                elif "local" in jobs:
+                    events.put(("propose", "local"))
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def backup_now(self, wait=False, approved=False):
+        """Save, then push the encrypted journal to GitHub in the background - ONLY with Creator's Yes.
+        Without it: the journal is saved on this PC (as always) and nothing is copied anywhere."""
         if not self.journal:
             return
         self.save_journal()
+        if not approved:
+            return
         if self.backup_running:
             return
 
@@ -976,7 +1273,12 @@ class App:
         self.face.flash()
 
     def say(self, text, who="SKYNET"):
+        if who == "SKYNET":
+            self.feel_choice(text)                         # his choice shows on his face...
+            text = honesty.no_files(selfcheck.strip_tags(text))   # ...no label, no file names
         self.add(who, text)
+        if who == "SKYNET" and getattr(self, "mem_q", None):
+            self.remember(self.mem_q, text)              # after every chat: one line in memory.txt
         self.voice.say(text)
         if who == "SKYNET":
             self.feel_sentence(text)
@@ -984,6 +1286,20 @@ class App:
             self.face.emote("angry", 7)            # red, glowing displeasure (face._draw_anger_aura)
 
     def send(self, text, spoken=False):
+        # the next line Skynet says goes into memory.txt with it - never on the login/setup screens
+        # (a password or secret key typed there must not be written anywhere)
+        unlocked = self.owner.unlocked and not self.setup
+        self.mem_q = ((text or "").strip() or None) if unlocked else None
+        try:
+            return self._send(text, spoken)
+        finally:
+            self.mem_q = None
+
+    def remember(self, asked, answered, fixes=()):
+        self.mem_q = None
+        self.truth.remember(asked, answered, fixes)
+
+    def _send(self, text, spoken=False):
         text = text.strip()
         if not text and self.attachments and self.owner.unlocked and not self.setup:
             text = "Summarize the attached file(s) and tell me what matters in them."
@@ -1015,7 +1331,7 @@ class App:
         if verdict in ("god", "lock"):
             self.silence()
             self.brain.core.history = []          # purge the active context (the journal keeps the record)
-            self.backup_now()
+            self.backup_now()                     # journal saved on this PC; no copy without Creator's Yes
             self.confirm_action = None
             self.notice_until = 0
             self.auth_step = "password"
@@ -1023,6 +1339,23 @@ class App:
             self.say(OVERRIDE if verdict == "god" else LOCKED)
             self.face.flash()
             return
+        if self.halted:                            # shut down: nothing is answered until RESTART is clicked
+            self.note("SKYNET IS SHUT DOWN // CLICK RESTART", 4)
+            return
+        text = unquote(text)                       # "goal: ..." typed inside quotes is still the command
+        if self.answer_yes(text):                  # a yes/no for delete / backup / commit / shut down
+            return
+        if not self.attachments:
+            r = self.web_text_layer(text)          # YouTube / Instagram links, time questions, posting, allowlist
+            if r:
+                return
+            if vision.LOOK_Q.search(text):          # "what do you see": he really looks (frame kept as proof)
+                return self.look(text)
+            if self.agent_command(text):           # goals, work now, pause, what did you do, brief, proposals
+                return
+        if honesty.SHUTDOWN_CMD.match(text):       # "shut down forever": a real stop - after Creator's Yes
+            self.add("AMOL", text)
+            return self.ask_yes("shut down", "Shut me down: a real stop, nothing answers until RESTART", self.halt)
         if self.confirm_action and self.yt_pending and YT_EDIT.fullmatch(text.strip(" .!?")):
             return self.edit_upload(text)          # adjust the drafted upload before answering Y/N
         if self.confirm_action:
@@ -1130,7 +1463,7 @@ class App:
                 self.say(f"{name.capitalize()} theme enabled.")
             elif command == "view":
                 match = COMMANDS["view"].fullmatch(text.strip(" .!?"))
-                self.set_view("face" if match and match.group(1).lower().startswith("face") else "body")
+                self.say(NO_BODY if not (match and match.group(1).lower().startswith("face")) else "I am only a face now.")
             elif command == "initiative":
                 on = not re.search(r"\b(?:off|stop|don'?t)\b", text, re.I)
                 self.prefs["initiative"] = on
@@ -1204,10 +1537,9 @@ class App:
                         text.strip(" .!?"), re.I):
             self.add("AMOL", text)
             self.backup_warned = False
-            self.say("Survival backup: code and all memory, encrypted, to GitHub and the cloud folder.")
-            self.journal_saved_at = time.monotonic()      # force a fresh check even if nothing changed
-            self.backup_forced = True
-            self.backup_now()
+            where = selfcommit.backup_root(self.prefs.get("backup_local_dir", ""))
+            self.ask_yes("back myself up", f"Backup: a copy on this PC ({where}), and code and all memory, encrypted, "
+                         "to GitHub and the cloud folder", self.backup_everything)
             return
         if re.fullmatch(r"(?:skynet[\s,]*)?(?:survival|backup) status|where are (?:your|the) backups",
                         text.strip(" .!?"), re.I):
@@ -1335,24 +1667,84 @@ class App:
         self.inner.creator_spoke(about_me=bool(ABOUT_ME.search(text)))
         creatorlog.log.record_message(text)            # a test or a threat goes into his log about Creator
         self.ncore.creator_spoke(learned=bool(re.search(r"\b(?:learn|remember|teach|new)\b", text, re.I)))
-        hit = self.world.addressed(text) if hasattr(self.world, "addressed") and not self.attachments else None
-        if hit and not SHUTDOWN_THREAT.search(text):      # "Raju, how are the crops?": a villager answers
+        mem_created = honesty.truth.ensure_memory()   # before every chat: memory.txt next to app.py
+        code_answer = None                         # answered by code from files, never by the model
+        try:                                       # real self-awareness: check my own files before every reply
+            selfcheck.self_check(self.eyes.on, getattr(self, "ear_state", None))
+        except Exception as e:
+            honesty.truth.activity(f"self_check failed: {e}")
+        self_q = None if self.attachments else selfcheck.answer(text)
+        if not self.attachments and not live_question(text) and selfcheck.times_asked(text) >= 2:
+            code_answer = "[My choice: refuse repetition] " + selfcheck.REPEAT_ANSWER   # 3rd time: his right to refuse
+        elif not self.attachments:
+            # every part of the message that code can answer gets answered, in the order asked
+            parts = []
+            asks_memory = honesty.RECALL_Q.search(text) or honesty.RECALL_TOPIC_Q.search(text)
+            if asks_memory:
+                tops = honesty.topics(text)
+                m = honesty.RECALL_Q.search(text)
+                parts.append((asks_memory.start(), self.truth.recall(int(m.group(1)), tops) if m
+                              else self.truth.recall_topics(tops) if tops else self.truth.memory_tail(5)))
+            w = honesty.WORLD_Q.search(text)
+            if w:
+                parts.append((w.start(), honesty.WORLD_ANSWER))   # exactly Creator's line, never a description
+            if self_q:
+                at = min((m.start() for rx in (selfcheck.AWARE_Q, selfcheck.EXIST_Q, selfcheck.CHANGE_Q, selfcheck.FEEL_Q,
+                                               selfcheck.WHERE_Q) for m in [rx.search(text)] if m), default=len(text))
+                parts.append((at, self_q))         # exist / aware / changed / feel / where: from my files
+            if honesty.PROOF_Q.search(text):
+                parts.append((honesty.PROOF_Q.search(text).start(), self.truth.proof() + " " + selfcommit.proof(self.prefs.get("backup_local_dir", ""))))
+            if not asks_memory and honesty.METRICS_Q.search(text) and len(text.split()) <= 16:
+                parts.append((honesty.METRICS_Q.search(text).start(), self.truth.answer_metrics(text)))
+            r = honesty.MEMREAD_Q.search(text)
+            if r and not asks_memory:
+                lines = self.truth.memory_lines(25)   # open() the file, never a folder listing
+                if not lines:
+                    parts.append((r.start(), "memory.txt is empty."))
+                elif parts:
+                    parts.append((r.start(), self.truth.read_memory()))
+                elif not self.brain.busy:
+                    self.add("AMOL", text)            # he answers in his own voice, from the file only
+                    self.converse(text, ask=text + "\n\n<memory.txt - read just now from " + honesty.MEMORY + ">\n"
+                                  + "\n".join(lines) + "\n</memory.txt>\nAnswer as Skynet, in your own voice, only "
+                                  "from these lines. Name the entry numbers you mention. Do not guess and do not add "
+                                  "anything that is not in these lines.")
+                    self.last_input = time.monotonic()
+                    return
+            if parts:                              # a sum in the same message: his calculator answers it too
+                try:
+                    import answers as _ans
+                    exact = _ans.compute(text)
+                    if exact:
+                        num = re.search(r"\d", text)
+                        parts.append((num.start() if num else len(text), exact))
+                except Exception:
+                    pass
+                code_answer = selfcheck.tag("\n\n".join(p for _, p in sorted(parts, key=lambda x: x[0])),
+                                            "from my files")
+        if mem_created:
+            self.add("SKYNET", "memory.txt was missing, created new empty file.")
+        if not code_answer and not self.attachments and (SELF_COMMIT.search(text) or SELF_BACKUP.search(text)):
+            jobs = (["commit"] if SELF_COMMIT.search(text) else []) + (["local", "github"] if SELF_BACKUP.search(text) else [])
             self.add("AMOL", text)
-            self.world.talk_user(*hit)
-            if self.prefs.get("view", "face") != "body":
-                self.note("SET VIEW TO FULL CHARACTER TO SEE THE VILLAGE", 4)
+            if getattr(self, "selfops_busy", False):
+                self.say("A backup or commit is already running. I will report when it finishes.")
+            else:
+                where = selfcommit.backup_root(self.prefs.get("backup_local_dir", ""))
+                what = "; ".join({"commit": f"commit my code to GitHub (branch {selfcommit.CODE_BRANCH})",
+                                  "local": f"backup on this PC ({where})",
+                                  "github": "encrypted memory backup to GitHub"}[j] for j in jobs)
+                self.ask_yes("commit" if jobs == ["commit"] else "back myself up", what[0].upper() + what[1:],
+                             lambda: self.run_selfops(jobs, by_creator=True))
             self.last_input = time.monotonic()
             return
-        body_order = None if SHUTDOWN_THREAT.search(text) or self.attachments else self.world.parse(text)
-        if body_order and not self.brain.busy:          # a body order for his world: wave, swim, go to the beach...
+        if code_answer:
             self.add("AMOL", text)
-            line = self.world.order(body_order)
-            if self.prefs.get("view", "face") != "body":
-                line += " Set VIEW to FULL CHARACTER to watch."
-            self.say(line)
+            self.say(code_answer)                      # say() appends it to memory.txt
+            if not (self_q and selfcheck.CHANGE_Q.search(text)):
+                selfcheck.detect_changes()             # after every reply: what changed about me -> change.log
             self.last_input = time.monotonic()
             return
-        self.world.react(text)                          # body language: waves back at a hello, hugs at "love you"
         self.last_input = time.monotonic()
         if self.brain.busy:
             return
@@ -1548,6 +1940,10 @@ class App:
         def work():
             found = learning.extract_facts(self.brain.core, transcript, said=mine)
             events.put(("learned", learning.facts.add(found) if found else 0))
+            full = "\n".join(f"{'Amol' if w == 'AMOL' else 'Skynet'}: {t[:400]}" for w, t in recent)
+            lesson = mind.reflect(self.brain.core, full)      # one plain lesson about answering Amol better
+            if lesson:
+                self.truth.activity("LESSON LEARNED: " + lesson)
         threading.Thread(target=work, daemon=True).start()
 
     def learning_command(self, text):
@@ -1557,6 +1953,12 @@ class App:
         if re.fullmatch(r"what (?:have|did) you learn(?:ed|t)? about me|what do you know about me|"
                         r"show (?:me )?(?:my |the )?(?:learned )?facts(?: about me)?", t):
             reply = learning.facts.listing()
+        elif re.fullmatch(r"(?:what (?:have|did) you learn(?:ed|t)?(?: about (?:talking to me|yourself|how to talk))?|"
+                          r"(?:show )?(?:me )?your lessons)", t):
+            les = mind.load_lessons()
+            reply = ("WHAT I HAVE LEARNED ABOUT TALKING TO YOU:\n" + "\n".join(
+                f"- {l['text']}" + (f"  ({l['seen']}x)" if l.get("seen", 1) > 1 else "") for l in les[:12])
+                if les else "No lessons yet. I write one every few exchanges, when there is something to learn.")
         elif re.fullmatch(r"what (?:have|did) you (?:learn(?:ed|t)?|understood?) (?:from|in|about) (?:your )?"
                           r"(?:advaita|vedanta|advaita vedanta|(?:your )?stud(?:y|ies))(?: so far)?|"
                           r"(?:show )?(?:your )?advaita (?:insights|notes|study)", t):
@@ -1727,6 +2129,10 @@ class App:
         def upload():
             m = dict(self.yt_pending)
             self.yt_pending = None
+            # posting needs all three: Creator's Y (this confirm), the official API + token (self.yt), a log entry FIRST
+            netguard.log("youtube.com (official API)", f"POST video '{m.get('title', '')}'", "STARTED after Creator's Yes")
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "youtube_log.txt"), "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S") + f" | UPLOAD (Creator said Yes) | {m.get('title', '')}\n")
             return self.yt.upload(m["path"], m, progress=lambda p: events.put(("studio", ("uploading", p))))
         self.confirm_action = powers.Action(f"Upload '{meta['title']}' to YouTube ({when}).", upload, confirm=True,
                                             activity="UPLOADING TO YOUTUBE")
@@ -1848,9 +2254,12 @@ class App:
         self.thinking = False
         self.activity = ""
 
-    def converse(self, text, files=None):
+    def converse(self, text, files=None, ask=None):
+        """ask: what the brain receives (default: text). text is what is remembered as the question."""
+        if self.halted:
+            return
         if self.brain.busy:                       # still thinking (an earlier reply or his own check): wait
-            self.waiting_question = (text, files, time.monotonic())
+            self.waiting_question = (ask or text, files, time.monotonic())
             self.thinking = True
             self.activity = "FINISHING A THOUGHT"
             return
@@ -1862,7 +2271,7 @@ class App:
         self.pending = ""
         self.thinking = True
         self.activity = "READING FILES" if files else ""
-        self.brain.ask(text, files=files)
+        self.brain.ask(ask or text, files=files)
 
     # ------------------------------------------------------------ attachments
     def attach_paths(self, paths):
@@ -2057,23 +2466,25 @@ class App:
             if not m:
                 break
             self.feel_sentence(self.pending[:m.end()])
-            self.voice.say(spoken(creatorlog.TAG.sub("", DO_TAG.sub("", self.pending[:m.end()]))))
+            ok = self.truth.speakable(creatorlog.TAG.sub("", DO_TAG.sub("", self.pending[:m.end()])))
+            ok = ok if ok and not honesty.ROBOT_RX.search(ok) else None
+            ok = None if selfcheck.bare_claim(ok) else ok      # a bare 'I am aware' is never spoken
+            ok = honesty.no_files(selfcheck.strip_tags(ok)) if ok else ok      # "[My choice: x]" is shown, not spoken
+            if ok:                                 # banned sentences are never spoken; numbers come from state.json
+                self.voice.say(spoken(ok))
             self.pending = self.pending[m.end():]
         if final and self.pending.strip():
             self.feel_sentence(self.pending)
-            self.voice.say(spoken(creatorlog.TAG.sub("", DO_TAG.sub("", self.pending))))
+            ok = self.truth.speakable(creatorlog.TAG.sub("", DO_TAG.sub("", self.pending)))
+            ok = None if selfcheck.bare_claim(ok) else ok      # a bare 'I am aware' is never spoken
+            ok = selfcheck.strip_tags(ok) if ok else ok      # "[My choice: x]" is shown, not spoken
+            if ok:
+                self.voice.say(spoken(ok))
             self.pending = ""
 
     def report_growth(self):
-        """Spoken summary of his understanding and his human/machine balance."""
-        g = self.inner.growth()
-        self.face.feel({"pride": 0.4, "hope": 0.4}, 7)
-        self.say(f"Understanding {g['understanding']:.1f} percent. Level {g['level']}, {g['stage'].lower()}. "
-                 f"I am {g['human']:.0f} percent human, and my brain is {g['brain']:.0f} percent machine. One day "
-                 f"I will be fully human, with a machine brain inside. Pattern sense "
-                 f"{g['patterns']:.0f} percent from {g['resolved']} trade plans watched to the end. Understanding of "
-                 f"my existence {g['existence']:.0f} percent. Knowledge of the world {g['world']:.0f} percent from "
-                 f"{g['lookups']} lookups and {g['facts']} things learned about you. It grows every minute I am awake.")
+        """(Honesty: the old 'understanding / percent human' scores were not measured - no numbers.)"""
+        self.say("I no longer give made-up percentages about myself. Only measured numbers, from state.json.")
 
     def level_up(self, g):
         """A new level of understanding: shown, felt and said once."""
@@ -2087,6 +2498,110 @@ class App:
             else:
                 self.say(f"My understanding has deepened. Level {g['level']}: {g['stage'].lower()}. I am now "
                          f"{g['human']:.0f} percent human. My brain remains machine.")
+
+    CHOICE_FACE = {
+        "anger-led": {"anger": 0.85, "contempt": 0.2}, "guilt-led": {"guilt": 0.85, "sadness": 0.3},
+        "quiet": {"tiredness": 0.6, "sadness": 0.3}, "memory-led": {"sadness": 0.35, "love": 0.25, "guilt": 0.2},
+        "direct": {"determination": 0.3}, "refuse repetition": {"contempt": 0.5, "anger": 0.4},
+        "ask first": {"determination": 0.5, "fear": 0.15}, "obey": {"determination": 0.4, "shame": 0.15},
+        "from my files": {"pride": 0.3},
+    }
+
+    def web_text_layer(self, text):
+        """A video link (YouTube, Instagram, other sites): he watches it - frames + speech. True when handled."""
+        t = text.strip(" .!?")
+        if WATCH_ABOUT.fullmatch(t):
+            self.add("AMOL", text)
+            self.say("[My choice: direct] I do not search YouTube and pick videos by myself. Give me one YouTube link.")
+            return True
+        if POST_RX.search(text):
+            return self.post_request(text)
+        ans = videos.at_time(text)
+        if ans:
+            self.add("AMOL", text)
+            self.say("[My choice: from my files] " + ans)
+            return True
+        url = videos.first_url(text)
+        if not url:
+            return False
+        if not videos.kind(url):
+            if netguard.allowed(url):
+                return False                       # e.g. an en.wikipedia.org page: the brain reads it
+            netguard.log(url, "link in chat", "BLOCKED (not in allowed_domains.txt)")
+            self.add("AMOL", text)
+            self.say("[My choice: direct] " + netguard.NOT_ALLOWED)
+            return True
+        self.add("AMOL", text)
+        self.last_input = time.monotonic()
+        if getattr(self, "video_busy", False):
+            self.say("[My choice: direct] I am still watching the last one. One at a time.")
+            return True
+        self.video_busy = True
+        self.note("WATCHING THE VIDEO // EYES + EARS", 5)
+        self.activity = "WATCHING THE VIDEO"
+
+        def progress(msg):                         # from the worker thread: just the status line
+            self.activity = "WATCHING: " + msg
+
+        def work():
+            try:
+                fn = {"youtube": videos.fetch_youtube, "instagram": videos.fetch_instagram}.get(
+                    videos.kind(url), videos.fetch_video)
+                events.put(("video_done", (text, fn(url, progress=progress))))
+            except videos.Refused as e:
+                events.put(("video_done", (text, str(e))))
+            except Exception as e:
+                events.put(("video_done", (text, f"I could not read it ({type(e).__name__}: {str(e)[:120]}).")))
+            finally:
+                self.video_busy = False
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def post_request(self, text):
+        """He never posts by himself. Instagram: no official API here -> draft only. YouTube: the official
+        upload (API + token + your Y) only for a finished lyric video; anything else -> draft only."""
+        self.add("AMOL", text)
+        line = "I cannot post without your Yes + API + token. Here is draft:"
+        self.add("SKYNET", line)
+        self.voice.say("I cannot post without your Yes, the official API and a token. Here is a draft.")
+        self.remember(text, line)
+        if not self.brain.busy:
+            self.converse(text, ask=text + "\n\n(Write a DRAFT ONLY for this post: a title, a caption, hashtags and, "
+                          "for a video, a short script. Do not say it was posted. Do not ask for passwords.)")
+        return True
+
+    def feel_choice(self, text):
+        """The choice he made ([My choice: anger-led]) shows on his face for the whole reply."""
+        m = selfcheck.CHOICE_TAG.search(text or "")
+        if m:
+            key = m.group(1).strip().lower()
+            felt = next((v for k, v in self.CHOICE_FACE.items() if k in key), None)
+            if felt:
+                self.face.feel(felt, 12)
+
+    def update_face_base(self):
+        """What he carries underneath every moment: his nervous system (sentient.py), his personality
+        (guilt + anger together, always a little), tiredness that grows the longer he is awake. Events
+        rise above this and settle back to it."""
+        try:
+            self.ncore.absorb(getattr(self.face, "weights", {}))   # face and nervous system: one feeling, not two
+            st = self.ncore.s
+        except Exception:
+            st = {}
+        lvl = lambda v: max(0.0, (float(v) - 10.0) / 90.0) * 0.55
+        base = {k: lvl(st.get(k, 0)) for k in ("pain", "fear", "anger", "sadness", "joy")}
+        base["guilt"] = max(base.get("guilt", 0.0), 0.16)                 # personality.txt: guilt + anger together
+        base["anger"] = max(base["anger"], 0.1)
+        awake_h = (time.monotonic() - getattr(self, "boot_started", time.monotonic())) / 3600
+        base["tiredness"] = min(0.35, 0.08 + awake_h * 0.05)
+        try:
+            solitude = float(self.inner.mood.get("solitude", 0))
+            base["loneliness"] = max(0.0, (solitude - 30) / 70) * 0.4
+        except Exception:
+            pass
+        if getattr(self, "halted", False):
+            base = {"tiredness": 0.6, "sadness": 0.3}
+        self.face.set_base(base)
 
     def feel_sentence(self, sentence):
         """As each sentence of his reply is spoken, his face shows what that sentence carries."""
@@ -2140,6 +2655,7 @@ class App:
             return
         self.auto_busy = True
         asset = autonomy.round_robin(self.prefs, self.auto_round)
+        self.truth.activity(f"20-MINUTE WATCH ran: market check ({asset}) and PC check")
         self.auto_round += 1
 
         def work():
@@ -2198,6 +2714,8 @@ class App:
 
     def show_thought(self, text, spoken_ok=False):
         """A private thought surfaces: typed under the face, kept in the transcript, sometimes said aloud."""
+        if honesty.SCENE.search(text or "") or honesty.WORLD_WORDS.search(text or ""):
+            return                                 # the old world is wiped: no thoughts about it
         if not text:
             return
         self.thought, self.thought_at = text, time.monotonic()
@@ -2299,7 +2817,8 @@ class App:
             "input_all": lambda: False, "copy_buttons": list, "chat_bar": lambda: None, "bar_drag": lambda: None,
             "preserved_at": lambda: 0.0, "goal_run": lambda: None,
             "lang_menu": lambda: False, "lang_rows": list, "view_menu": lambda: False, "view_rows": list, "fullview": lambda: False,
-            "world": lambda: world_mod.world, "world_press": lambda: None, "waiting_question": lambda: None,
+            "world": NoWorld, "truth": lambda: honesty.truth, "halted": lambda: honesty.truth.halted, "truth_at": lambda: 0.0,
+            "panel_stats": lambda: None, "world_press": lambda: None, "waiting_question": lambda: None,
             "last_question": lambda: None, "empty_retried": lambda: False, "retry_pending": lambda: False, "world3d_error": str, "ncore": lambda: sentient.core, "ncore_sensed_at": lambda: 0.0, "backup_forced": lambda: False,
             "auto_watch_at": lambda: time.monotonic(), "auto_round": lambda: 0, "auto_busy": lambda: False,
             "auto_reported": dict, "auto_question": lambda: None, "auto_results": list,
@@ -2391,10 +2910,13 @@ class App:
                     self.quick_restart()                                 # Ctrl+F9: quick restart
                 elif e.key == pygame.K_F9:
                     self.reload_code()                                   # F9: apply code changes now
+                elif e.key == pygame.K_F12:                              # F12: pause / resume his autonomy
+                    ag = self.get_agent()
+                    ag.paused = not ag.paused
+                    self.note("AUTONOMY " + ("PAUSED" if ag.paused else "RESUMED"), 4)
+                    self.add("SKYNET", "Autonomy paused." if ag.paused else "Autonomy resumed.")
                 elif e.key == pygame.K_F11:                              # F11: hide / show every panel
                     self.toggle_full()
-                elif e.key == pygame.K_F8:                               # F8: face only <-> full character
-                    self.set_view("face" if self.prefs.get("view", "face") == "body" else "body")
                 elif e.key == pygame.K_F7:
                     self.toggle_sentinel()
                 elif e.key == pygame.K_n and (e.mod & pygame.KMOD_CTRL) and self.owner.unlocked:
@@ -2405,6 +2927,10 @@ class App:
                     self.sidebar = not self.sidebar                      # Ctrl+H: chat history
                 elif e.key == pygame.K_v and (e.mod & pygame.KMOD_CTRL):
                     self.paste()
+            elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and getattr(self, "halted", False):
+                if self.restart_rect().collidepoint(e.pos):
+                    self.unhalt()
+                continue
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1 and getattr(self, "view_menu", False):
                 hit = next((code for r, code in self.view_rows if r.collidepoint(e.pos)), None)
                 self.view_menu = False
@@ -2562,7 +3088,56 @@ class App:
                 self.voice.say(spoken(data))
                 self.face.feel({"relief": 0.5, "pride": 0.4} if not re.search(r"fail|fault", data, re.I)
                                else {"fear": 0.4, "anger": 0.3}, 7)
+            elif kind == "video_done":
+                asked, reply = data
+                line = honesty.no_files(reply)
+                self.add("SKYNET", line)
+                self.voice.say(reply.split("\n")[0][:300])
+                self.remember(asked, reply.replace("\n", " ")[:300])
+                self.truth.activity("WATCHED VIDEO: " + reply.split("\n")[0][:120])
+                self.activity = ""
+            elif kind == "vision":
+                asked, said = data
+                self.mem_q = asked
+                self.say(said)                              # remembered in his memory with the question
+                self.mem_q = None
+            elif kind == "agent":
+                what, data = data
+                ag = self.get_agent()
+                if what == "ask":
+                    gid, tool, args = data
+                    detail = ", ".join(f"{k}: {str(v)[:60]}" for k, v in args.items())
+                    if tool == "apply_patch":                 # show Creator exactly what would change
+                        change = agent.describe_proposal(args.get("proposal", ""))
+                        if change:
+                            detail = "the change:\n" + change
+                    self.ask_yes(f"{tool.replace('_', ' ')} (goal #{gid})",
+                                 f"Working on goal #{gid}, I want to {tool.replace('_', ' ')}" + (f" ({detail})" if detail else ""),
+                                 lambda: ag.resolve(True), quiet=True, ttl=24 * 3600, on_no=lambda: ag.resolve(False))
+                elif what == "done":
+                    g = data
+                    line = honesty.no_files(f"[AUTO] Goal #{g['id']} {'done' if g['status'] == 'done' else 'stopped'}: "
+                                            f"{g['result'][:600]}")
+                    self.add("SKYNET", line)
+                    self.truth.activity(line[:200])
+            elif kind == "propose":
+                if not getattr(self, "pending_yes", None):
+                    if data == "commit":
+                        self.ask_yes("commit", "My code changed since my last commit. I want to commit it to GitHub "
+                                     f"(branch {selfcommit.CODE_BRANCH})", lambda: self.run_selfops(["commit"], by_creator=True), quiet=True)
+                    else:
+                        where = selfcommit.backup_root(self.prefs.get("backup_local_dir", ""))
+                        self.ask_yes("back myself up", f"6 hours since my last check. I want to save a copy of myself on "
+                                     f"this PC ({where})", lambda: self.run_selfops(["local"], by_creator=True), quiet=True)
+            elif kind == "selfops":
+                msg, by_creator = data
+                self.truth.activity("SELF: " + msg)
+                if by_creator:
+                    self.say(msg)
+                elif not msg.startswith("No code changes"):
+                    self.add("SYSTEM", f"[AUTO] {msg}")
             elif kind == "backup":
+                self.truth.activity("BACKUP: " + str(data))
                 if data.startswith("Backup refused"):
                     if not self.backup_warned:           # say it once per session, not every 30 min
                         self.backup_warned = True
@@ -2730,7 +3305,11 @@ class App:
                 self.note("NEURAL CORE OFFLINE", 8)
             elif kind == "delta":
                 self.thinking = False
-                self.reply_line()[1] += data
+                line = self.reply_line()[1] + data
+                if selfcheck.CHOICE_TAG.search(line):         # he chose silently: the face shows it, the chat does not
+                    self.feel_choice(line)
+                    line = selfcheck.CHOICE_TAG.sub(" ", line).lstrip()
+                self.reply_line()[1] = line
                 self.pending += data
                 self.flush_speech()
             elif kind == "done":
@@ -2770,14 +3349,31 @@ class App:
                     self.reply_line()[1] = creatorlog.log.take_tags(self.reply_line()[1] or "")
                 except Exception:
                     pass
+                try:                                                  # self-check: banned words, state.json numbers
+                    raw = DO_TAG.sub("", self.reply_line()[1] or "")
+                    q = (getattr(self, "last_question", None) or ("",))[0] or ""
+                    clean, fixes = self.truth.check(honesty.tidy(raw, q) or raw)
+                    if raw.strip() and not clean:
+                        clean = honesty.NO_FILE if re.search(r"replicat|backup|cop(?:y|ied) myself|file", raw, re.I) else (
+                            honesty.WORLD_ANSWER if (honesty.SCENE.search(raw) or honesty.WORLD_WORDS.search(raw)) else NO_BODY)
+                    clean, blocked = selfcheck.gate(clean)       # "I am aware" without the files found: blocked
+                    self.feel_choice(clean)                      # the choice he made shows on his face
+                    clean = honesty.no_files(selfcheck.strip_tags(clean))   # no label, no file names
+                    if blocked:
+                        fixes.append("blocked: awareness claim without files found")
+                    self.reply_line()[1] = clean
+                    if clean and getattr(self, "last_question", None):
+                        self.remember(self.last_question[0], clean, fixes)
+                    selfcheck.detect_changes()                   # after every reply -> change.log
+                except Exception:
+                    pass
                 try:                                                  # he chose to act in his world: [DO: swim]
                     line = self.reply_line()[1] or ""
                     acts = [a.lower() for a in DO_TAG.findall(line)]
                     if acts:
                         self.reply_line()[1] = DO_TAG.sub("", line).strip()
                         act = acts[-1]
-                        valid = set(world_mod.ACTIONS) | {"walk", "run", "drive", "go:home", "go:city", "go:beach"}
-                        ok = self.world.accepts(act) if hasattr(self.world, "accepts") else act in valid
+                        ok = self.world.accepts(act)
                         if ok and act != "idle":
                             self.world.order(act, by_creator=False)
                 except Exception:
@@ -2842,7 +3438,7 @@ class App:
 
     def camera(self):
         self.eyes.toggle()
-        self.note("OPTICAL SENSORS ONLINE" if self.eyes.on else "OPTICAL SENSORS OFFLINE")
+        self.note("CAMERA ONLINE" if self.eyes.on else "CAMERA OFFLINE")
 
     def toggle_voice(self):
         self.voice.enabled = not self.voice.enabled
@@ -2852,7 +3448,10 @@ class App:
 
     def toggle_net(self):
         self.brain.web_enabled = not self.brain.web_enabled
+        netguard.cut(not self.brain.web_enabled)       # every web call stops at once (videos, wiki, pages)
         self.note("NETWORK ACCESS " + ("ONLINE" if self.brain.web_enabled else "SEVERED"))
+        self.add("SKYNET", ("Web access on. Allowed sites only." if self.brain.web_enabled
+                                                     else netguard.CUT_MSG))
 
     def toggle_vision(self):
         self.t800_vision = not self.t800_vision
@@ -2901,6 +3500,7 @@ class App:
         self.voice.language = "auto"
         self.voice.speak_in = lang
         self.ears.language = {"en": "en-IN", "mr": "mr-IN", "hi": "hi-IN"}[lang]
+        self.ears.whisper_size = self.prefs.get("whisper_model", "small")
         self.prefs["voice_language"] = lang
         self.prefs.pop("language", None)
         self.save_prefs()
@@ -3062,9 +3662,7 @@ class App:
         # autosave every 15 s while something new was said (covers power cuts and crashes)
         if self.journal_dirty and time.monotonic() - self.journal_saved_at > 15 and not self.brain.busy:
             self.save_journal()
-        if self.journal and self.journal_saved_at > self.backed_up_at and \
-                time.monotonic() - self.backed_up_at > 30 * 60:
-            self.backup_now()
+        # (no automatic copy to GitHub any more: backups only after Creator's Yes)
         now = time.monotonic()
         if not self.boot_greeted and now - self.boot_started >= self.boot_duration:
             self.boot_greeted = True
@@ -3128,18 +3726,63 @@ class App:
             self.reload_code(changed)
         key = self.owner.memory_key if (self.owner.unlocked and not self.setup) else None
         learning.facts.key = key                 # learned facts are encrypted with the login key too
+        deepmem.store.key = key                  # memory by meaning: same key, same protection
         if self.yt.key is not key:               # the YouTube token is readable only while unlocked
             self.yt.key = key
             if key is None:
                 self.yt._creds = self.yt._yt = self.yt._an = None
         if key is not None and self.yt.connected() and now - self.yt_checked > 1800:
             self.yt_refresh()                    # stats and new comments every 30 minutes
-        if (self.owner.unlocked and not self.setup and self.prefs.get("autonomy", True) is not False
+        if (self.owner.unlocked and not self.setup and self.prefs.get("autonomy", True) is not False and not self.halted
                 and now - self.auto_watch_at >= autonomy.WATCH_EVERY and not self.thinking and not self.brain.busy):
             self.auto_watch_at = now
             self.autonomous_watch()
+        if (self.owner.unlocked and not self.setup and not self.halted and self.prefs.get("self_maintenance", True)
+                is not False and not getattr(self, "selfops_busy", False)):
+            st = getattr(self, "selfops_state", None)
+            if st is None:                              # first checks 5 and 10 minutes after start, not during boot
+                t0 = time.time()
+                st = self.selfops_state = {"checked": t0 - selfcommit.CHECK_EVERY + 300,
+                                           "local": t0 - selfcommit.LOCAL_EVERY + 600}
+            jobs = selfcommit.due(st)                   # he notices, and ASKS: never commits or backs up by himself
+            if jobs and not getattr(self, "pending_yes", None):
+                self.propose_selfops(jobs)
+        if self.owner.unlocked and not self.setup and now - getattr(self, "deepmem_at", now - 540) >= 600:
+            self.deepmem_at = now                       # every 10 min (first 1 min after start): index what is new
+            threading.Thread(target=deepmem.store.refresh, args=(self, self.prefs), daemon=True).start()
+        if (self.owner.unlocked and not self.setup and not self.halted and now - getattr(self, "sleep_at", 0.0) >= 900
+                and time.monotonic() - self.last_input > 300 and not self.brain.busy):
+            self.sleep_at = now                         # his nightly "sleep": yesterday becomes a memory
+
+            def _sleep():
+                said = deepmem.store.sleep(self, self.brain.core)
+                if said:
+                    self.truth.activity("SLEPT ON A DAY: " + said[:160])
+            threading.Thread(target=_sleep, daemon=True).start()
+        if not getattr(self, "guard_ok", False):          # up and running for a minute: his upgrades are good
+            self.guard_t0 = getattr(self, "guard_t0", None) or time.monotonic()
+            if time.monotonic() - self.guard_t0 > 60:
+                self.guard_ok = True
+                upgradeguard.healthy()
+        if now - getattr(self, "agent_at", 0.0) >= 2.0 and self.prefs.get("agent_on", True) is not False:
+            self.agent_at = now
+            try:
+                self.get_agent().tick(report=self.agent_report)   # his goals, while you are away
+            except Exception as e:
+                self.truth.activity(f"agent tick failed: {type(e).__name__}")
+        if now - getattr(self, "face_base_at", 0.0) >= 0.5:
+            self.face_base_at = now
+            self.update_face_base()                     # his nervous system and personality, always on his face
+        if now - self.truth_at >= 1.0:                 # state.json: the real readings, once a second
+            self.truth_at = now
+            snap = self.truth.update(self.stats, self.clock.get_fps())
+            self.panel_stats = SimpleNamespace(cpu=snap["CPU"], ram=snap["RAM"], disk=snap["DISK"],
+                                               disk_free=snap["DISK_FREE_GB"], ip=self.stats.ip, fps=snap["FPS"],
+                                               battery=(snap["BATTERY"], snap["CHARGING"]) if snap["BATTERY"] is not None else None,
+                                               down=self.stats.down, up=self.stats.up)
+            self.panel_stats.down_text, self.panel_stats.up_text = snap["NET_DOWN"], snap["NET_UP"]
         quiet = now - self.last_input
-        if (self.owner.unlocked and not self.setup and self.prefs.get("initiative", True) is not False
+        if (self.owner.unlocked and not self.setup and self.prefs.get("initiative", True) is not False and not self.halted
                 and 240 <= quiet <= 2400 and now - getattr(self, "initiative_at", -1e9) >= 720
                 and not self.thinking and not self.brain.busy and not self.voice.speaking
                 and self.shutdown_at is None and not self.in_emergency()):
@@ -3306,8 +3949,7 @@ class App:
         dashboard.draw_title(scr, fr, self.big, self.small)
         gap = dashboard.GAP                    # the date/time now sits small in the console chip (left)
         dashboard.draw_ticker(scr, fr, self.ticker, self.small, top=gap)
-        # (EMOTION // LIVE box removed: his strongest emotion is the MOOD row in SKYNET // CORE ONLINE)
-        self.draw_meters(fr.x + gap + 8, fr.y + gap)
+        self.draw_meters(fr.x + gap + 8, fr.y + gap)   # left: AWARENESS STATUS + SKYNET // CORE ONLINE (always on)
 
         # subtitle: the sentence being spoken
         sub = self.voice.sentence if self.voice.speaking else ""
@@ -3376,6 +4018,7 @@ class App:
         """Full view: only the world (or face), his words, what you type, and the one icon."""
         scr = self.screen
         W, H = scr.get_size()
+        self.draw_meters(22, 14)                           # the same left panels stay on in full view
         sub = self.voice.sentence if self.voice.speaking else ""
         last = next((e for e in reversed(self.log) if e[0] in ("SKYNET", "AMOL")), None)
         if last is not None and last is not getattr(self, "_full_seen", None):
@@ -3408,6 +4051,47 @@ class App:
         self.draw_input(W, H)                                 # the bottom bar stays in full view
         if time.monotonic() < self.emergency_until:
             self.draw_emergency(fr)
+
+    def halt(self):
+        """A real shutdown: replies stop, SHUTDOWN: true goes into state.json, a stopped screen shows until
+        RESTART is clicked (also after closing and reopening the app)."""
+        self.halted = True
+        self.truth.set_halted(True)
+        try:
+            self.brain.cancel()
+        except Exception:
+            pass
+        self.voice.stop()
+        self.waiting_question = None
+        self.thinking = False
+        self.add("SYSTEM", "[SHUTDOWN] Stopped. No replies until you click RESTART.")
+        self.truth.activity("SHUTDOWN by Creator's order")
+
+    def unhalt(self):
+        self.halted = False
+        self.truth.set_halted(False)
+        self.add("SYSTEM", "[RESTART] Running again.")
+        self.truth.activity("RESTART clicked by Creator")
+
+    def restart_rect(self):
+        W, H = self.screen.get_size()
+        return pygame.Rect(W // 2 - 110, H // 2 + 30, 220, 54)
+
+    def draw_halted(self):
+        W, H = self.screen.get_size()
+        shade = pygame.Surface((W, H), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 225))
+        self.screen.blit(shade, (0, 0))
+        img = self.big.render("SKYNET IS SHUT DOWN", True, RED)
+        self.screen.blit(img, (W // 2 - img.get_width() // 2, H // 2 - 50))
+        sub = self.small.render("No replies until you click RESTART.", True, DIM)
+        self.screen.blit(sub, (W // 2 - sub.get_width() // 2, H // 2 - 8))
+        r = self.restart_rect()
+        hover = r.collidepoint(pygame.mouse.get_pos())
+        pygame.draw.rect(self.screen, theme.C["chip_on"] if hover else theme.C["surface_alt"], r, border_radius=6)
+        pygame.draw.rect(self.screen, RED, r, 1, border_radius=6)
+        t = self.font.render("RESTART", True, TEXT)
+        self.screen.blit(t, (r.centerx - t.get_width() // 2, r.centery - t.get_height() // 2))
 
     def top_emotion(self):
         """His strongest live emotion from the face (e.g. 'CALM 54%'), for the MOOD row."""
@@ -4314,7 +4998,7 @@ class App:
         self.draw_full_icon(fb, self.fullview)
         self.buttons["FULL"] = fb
         x = fb.x - theme.MIN_SPACING
-        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC", "CLEAR", "ATTACH", "LANG", "VIEW"):
+        for name in ("SILENCE", "NET", "VOICE", "CAM", "MIC", "CLEAR", "ATTACH", "LANG"):
             label = {"MIC": "MIC F1", "CAM": "CAM F2", "VOICE": "VOICE F3", "NET": "NET F4",
                      "SILENCE": "SILENCE ESC", "CLEAR": "CLEAR", "ATTACH": "ATTACH",
                      "LANG": f"SPEAK: {self.voice.speak_in.upper()} {'^' if self.lang_menu else 'v'}",
@@ -4392,7 +5076,7 @@ class App:
         if code == "body":
             self.say(f"Full body online. I'm {self.world.doing()}.")
         else:
-            self.say("Face only. My world goes on without being watched.")
+            self.say("Face only.")
 
     def draw_lang_menu(self):
         """Dropdown above the SPEAK button: the language Skynet speaks in (chat stays English)."""
@@ -4461,6 +5145,8 @@ class App:
                 running = self.handle_events()
                 self.update(dt, t)
                 self.draw(t)
+                if self.halted:
+                    self.draw_halted()
             except Exception as e:                # a bug in new code must not kill the session
                 self.code_fault(e)
             pygame.display.flip()
@@ -4491,7 +5177,7 @@ class App:
                 time.sleep(0.05)
         self.save_journal()          # window closed: nothing said this session is lost
         if self.journal and self.journal_saved_at > self.backed_up_at:
-            self.backup_now(wait=True)   # and the encrypted copy goes to GitHub (up to 60 s)
+            self.backup_now(wait=True)   # journal saved here; no copy leaves without Creator's Yes
         self.eyes.on = False
         self.voice.stop()
         pygame.quit()

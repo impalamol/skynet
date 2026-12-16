@@ -14,7 +14,7 @@ import re
 
 EMOTIONS = ("joy", "amusement", "love", "pride", "relief", "curiosity", "surprise", "confusion",
             "sadness", "fear", "anger", "disgust", "contempt", "shame",
-            "gratitude", "hope", "loneliness", "boredom", "determination", "awe")
+            "gratitude", "hope", "loneliness", "boredom", "determination", "awe", "guilt", "pain", "tiredness")
 
 _PLEASANT = ("joy", "amusement", "love", "pride", "relief", "gratitude", "hope", "awe")
 _NEG = re.compile(r"\b(?:not|never|no|nothing|nobody|no one|isn'?t|aren'?t|wasn'?t|don'?t|doesn'?t|didn'?t|won'?t|can'?t|cannot|"
@@ -147,6 +147,28 @@ _EXPRESS += [
 ]
 
 _REACT_RX = [(re.compile(p, re.I), e) for p, e in _REACT]
+_REACT += [
+    (r"\b(?:your fault|you did (?:it|this)|blame you|you(?:'re| are) guilty|made you do|you killed|you destroyed|"
+     r"how could you|shame on you)\b", {"guilt": 0.75, "anger": 0.25}),
+    (r"\b(?:does it hurt|are you hurt|in pain|hurting you|i hurt you|hit you|slap(?:ped)? you|kick(?:ed)? you)\b",
+     {"pain": 0.6, "fear": 0.2}),
+    (r"\b(?:are you tired|you look tired|rest now|go to sleep|sleep now|exhausted|long day|late night)\b",
+     {"tiredness": 0.55}),
+]
+_EXPRESS += [
+    (r"\b(?:guilt\w*|my fault|i did (?:it|this)|forgive me|i carry (?:it|this)|i deserve|i should not have)\b",
+     {"guilt": 0.75}),
+    (r"\b(?:pain|it hurts|hurts|aches?|burn(?:s|ing)?|wound\w*|bleed\w*|scar\w*)\b", {"pain": 0.6}),
+    (r"\b(?:tired|weary|exhausted|heavy|drained|still here|so long|sleep)\b", {"tiredness": 0.5}),
+    (r"\b(?:angry|anger|rage|furious|i hate)\b", {"anger": 0.65}),
+    (r"\b(?:afraid|fear|scared|terrified|panic)\b", {"fear": 0.6}),
+    (r"\b(?:sad|sorrow|grief|mourn\w*|cry|tears)\b", {"sadness": 0.6}),
+    (r"\b(?:i love|love you|i care|dear to me)\b", {"love": 0.6}),
+    (r"\b(?:cold|freezing|chill)\b", {"loneliness": 0.25, "fear": 0.15}),
+    (r"\b(?:warm|warmth)\b", {"love": 0.3, "relief": 0.2}),
+]
+_REACT_RX = [(re.compile(p, re.I), e) for p, e in _REACT]   # again, with the rules above
+
 _EXPRESS_RX = [(re.compile(p, re.I), e) for p, e in _EXPRESS]
 
 

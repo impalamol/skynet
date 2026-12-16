@@ -127,9 +127,11 @@ def _sizing(low):
 
 PAPER_PROMPT = ("Report the paper desk to me honestly: performance, open positions, what the numbers say about "
                 "my logic so far, and what must improve. Do not exaggerate a small sample.")
-NEWS_PROMPT = ("Brief me on these headlines like a market strategist: the 3-5 that matter most, and for each "
-               "the likely effect on Indian stocks, forex (especially USD/INR) and crypto. Note scheduled "
-               "events coming up. Mark anything uncertain. Never invent headlines.")
+NEWS_PROMPT = ("Brief me on these headlines plainly: the 3-5 that matter most. For each, one or two sentences: "
+               "what happened, and which markets it touches (Indian stocks, forex such as USD/INR, crypto). Say what "
+               "it COULD mean, never what WILL happen. Never give price levels, targets, numbers or forecasts that "
+               "are not in the headlines themselves. No impact scores. Note scheduled events coming up. Never "
+               "invent headlines. End with: Not a forecast.")
 ASSET = r"([\w&^=./-]+(?: [a-z]+)?)"
 
 

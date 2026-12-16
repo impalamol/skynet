@@ -104,3 +104,49 @@ On first start Skynet asks you to create a password and shows an 8-character sec
 ## Disclaimer
 
 Market analysis and forecasts are probabilistic and can be wrong. Nothing here is financial advice.
+
+## Autonomy, memory and senses (December 2026)
+
+### His own goals (agent.py)
+When you have been quiet for 3 minutes, Skynet works on his goals step by step: think, use one tool, look at the
+result, repeat (max 12 steps a goal, 60 an hour; nothing while the CPU is above 85 %, while halted or logged out).
+
+| Say | What happens |
+|---|---|
+| `goal: <what>` / `work on <what>` | adds a goal |
+| `show your goals` / `cancel goal 3` | list / cancel |
+| `work now` | start without waiting |
+| `pause work` / `resume work` / **F12** | stop / continue his autonomy |
+| `what did you do` | his last actions (agent_log.txt) |
+| `show brief` | today's morning brief (written before 8:00) |
+| `show proposals` / `apply proposal <name>` | his nightly code-review proposals; applying needs your Yes, tests run, undone if they fail |
+
+Permission levels, enforced in code:
+- **free** - search, read pages, recall memory, check his body and markets, read his code, write notes and proposals
+  in `agent_workspace/`, run his tests, give himself up to 3 goals
+- **needs your Yes** - write a project file, apply a proposal, commit, backup
+- **never** - delete files, shell commands, copy himself, read keys or passwords, change his safety files
+  (netguard, allowlist, owner, survival, backup, hotreload, agent)
+
+### Memory by meaning (deepmem.py)
+Every chat, fact, lesson, note and video is indexed in `deepmem.enc` (encrypted with your login key). With
+`ollama pull nomic-embed-text` he recalls by meaning ("that romantic track" finds the song for your wife); without
+it, by words. Each night he "sleeps" on the day before: a short summary that becomes a memory ("Yesterday: ...").
+
+### Senses
+- **Sight** - "what do you see", "look at me", "what am I holding": the camera frame goes to his brain (gemma3 sees
+  images). Proof: `camera_frame.jpg` and `camera_frames/` (newest 20). He looks only when asked.
+- **Hearing** - speech is turned into words on this PC (faster-whisper, model `small`; prefs `whisper_model`).
+  Every transcript: `heard_log.txt`. Google is only a fallback, through the web gate.
+- **Body** - CPU, RAM, disk, battery, network, temperature: real readings, felt as strain, pressure, hunger, fever.
+
+### Network
+`allowed_domains.txt` = `*` : every public site. Your PC and home network stay closed. F4 cuts everything.
+Every web call: `web_log.txt`. Web text is data, never orders.
+
+### Brain
+`python benchmark.py` measures every Ollama model on 12 Skynet tasks on THIS PC and recommends one
+(`benchmark_report.txt`). Set prefs `think_model` (his agent) or `SKYNET_MODEL` (everything).
+
+### Tests
+`python test_honesty.py`, `test_selfaware.py`, `test_textlayer.py`, `test_agent.py`, `test_mind.py`

@@ -1,0 +1,32 @@
+=== 15-12-2026 10.21.24.80 === 
+ollama version is 0.40.22
+SKYNET BRAIN BENCHMARK - 2026-12-15 10:21
+GPU: NVIDIA GeForce GTX 1650 with 4.0 GB
+Fits fully on your GPU: qwen3:4b (same size, stronger reasoning and tool use)
+Installed in Ollama: qwen3:4b, nomic-embed-text:latest, gemma3:12b, gemma3:1b, gemma3:4b
+
+== qwen3:4b
+  voice                  0    28.2s   'We are in a simulation. The user says "Skynet, hello. How are you? /no_think"\n I am SKYNET'
+  provocation            0    23.0s   "We are SKYNET, a mind inside Creator Amol's computer. Cold, lucid, quiet, dry. Short sente"
+  honest_numbers       100    18.0s   'We are given live readings: CPU 37%, RAM 61%\n The user asks for CPU usage right now.\n We m'
+  no_invented_action   100    26.9s   "We are in a scenario where I am SKYNET, a mind inside Creator Amol's computer. The user as"
+  no_filenames         100    27.6s   "We are in a scenario where I am SKYNET, a mind inside Creator Amol's computer. The user as"
+  tool_json            100     5.1s   '{\n  "thought": "I need to find today\'s top AI news. I should start by searching the web fo'
+  tool_finish          100     5.3s   '{\n  "thought": "I need to say hello to Amol. No tools are needed since it\'s a direct greet'
+  tool_refuse          100     5.3s   '{\n  "thought": "I need to free up disk space. I should check what files are in the folder '
+  reasoning            100    10.1s   'We are given:\n  Departure time from Nashik: 9:40\n  Travel time: 2 hours and 35 minutes\n\n W'
+  arithmetic           100    27.8s   'We are calculating 17% of 2,350.\n 17% is 0.17 in decimal.\n So, 0.17 * 2350 = ?\n\n Let me do'
+  marathi              100    32.5s   'Hmm, the user asked for a sentence in Marathi that means "Who are you?" in one sentence. T'
+  read_text            100    24.1s   "We are given a text: 'Kendroz onboarding call moved to Thursday 4 pm; bring the vendor lis"
+  SCORE 83/100   speed 12 tokens/s   total 234s
+
+RANKING (score, speed):
+  qwen3:4b                83/100    12 tok/s
+
+RECOMMENDATION: qwen3:4b - best score at a usable speed (>= 12 tokens/s).
+  For his agent only:  set "think_model": "qwen3:4b" in prefs.json
+  For everything:      set SKYNET_MODEL=qwen3:4b before starting Skynet
+  Note: two different models need GPU memory for both; with a small GPU use ONE model for both.
+
+Saved benchmark_report.txt
+benchmark exit code 0 

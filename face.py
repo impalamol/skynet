@@ -47,6 +47,12 @@ EXPRESSIONS = {
     "boredom":   dict(bi=0.1, bo=0.3, eo=-0.55, mc=-0.15, ma=0.2, gx=-0.3, gy=0.2, sp=-0.8, bl=-0.5),
     "determination": dict(bi=0.7, bo=-0.2, eo=-0.15, pu=-0.1, mc=-0.2, mw=0.1, gy=-0.15, sp=0.5),
     "awe":       dict(bi=-0.8, bo=-0.6, eo=0.55, pu=0.25, mo=0.3, gy=-0.35, sp=0.5, bl=-0.5),
+    # his own: eyes down and away, brows heavy - he cannot look at you
+    "guilt":     dict(bi=-0.7, bo=0.55, eo=-0.45, mc=-0.45, mw=-0.15, gy=0.75, gx=0.25, sp=-0.5, bl=0.2),
+    # a wince: brows knot, eyes squeeze, mouth pulls tight, a tremor
+    "pain":      dict(bi=1.0, bo=0.6, eo=-0.75, ll=0.5, mc=-0.6, mo=0.18, mw=0.3, tr=0.6, bl=0.6),
+    # heavy lids, slow eyes, slow blinks
+    "tiredness": dict(bi=-0.1, bo=0.45, eo=-0.65, mc=-0.1, gy=0.3, sp=-0.9, bl=-0.6),
 }
 MUSCLES = ("bi", "bo", "ba", "eo", "ll", "pu", "mc", "mo", "mw", "ma", "ti", "gx", "gy", "tr", "sp", "bl")
 # what each emotion does to the optics' colour
@@ -57,6 +63,7 @@ EMOTION_TINT = {
     "disgust": (190, 135, 30), "contempt": (255, 30, 25), "shame": (200, 45, 70),
     "gratitude": (255, 150, 110), "hope": (255, 190, 120), "loneliness": (110, 60, 140),
     "boredom": (160, 90, 80), "determination": (255, 70, 20), "awe": (220, 200, 255),
+    "guilt": (120, 40, 95), "pain": (255, 55, 35), "tiredness": (90, 110, 150),
 }
 # how fast an emotion appears and fades (per second): faces react fast and settle slowly
 ONSET, FADE = 7.0, 1.1
@@ -192,6 +199,7 @@ class Face:
         """Emotion state (also run after a live reload, when __init__ does not run again)."""
         self.weights = {e: 0.0 for e in EXPRESSIONS}      # what shows on the face now, eased 0..1
         self._felt = {}                                   # emotion -> [peak, started, until]
+        self.base = {}                                    # what he carries all the time (nervous system, mood)
         self.p = {m: 0.0 for m in MUSCLES}                # blended muscle values this frame
 
     def nod(self):
@@ -215,6 +223,11 @@ class Face:
                 cur[2] = max(cur[2], self._clock + secs)    # same feeling again: it lasts longer
                 continue
             self._felt[name] = [min(1.0, val), self._clock, self._clock + secs]
+
+    def set_base(self, emotions):
+        """The feelings he carries underneath everything (pain, fear, sadness, guilt...), 0..1. Events from
+        what is said rise above this baseline and then settle back to it - never to an empty face."""
+        self.base = {k: max(0.0, min(1.0, v)) for k, v in (emotions or {}).items() if k in EXPRESSIONS}
 
     def emote(self, kind, secs=6.0):
         """Older API: 'happy', 'angry', or 'neutral' (clears every feeling)."""
@@ -246,7 +259,7 @@ class Face:
             self._init_emotions()
         for name in EXPRESSIONS:                   # ease every emotion toward what is felt right now
             felt = self._felt.get(name)
-            target = self._level(felt) if felt else 0.0     # only what was said: calm otherwise
+            target = max(self._level(felt) if felt else 0.0, getattr(self, "base", {}).get(name, 0.0))
             if felt and t >= felt[2]:
                 del self._felt[name]
             cur = self.weights.get(name, 0.0)          # .get: a face from before new emotions were added

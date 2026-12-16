@@ -336,7 +336,7 @@ def render(job, progress=lambda stage, pct: None):
     nexts = [_text_block(c["text"], 40, tuple(int(v * 0.6) for v in st["text"]), st["glow"]) for c in timed]
     title = _text_block(job["title"], 110, st["text"], st["glow"])
     credit = _text_block(job["credit"], 44, tuple(int(v * 0.8) for v in st["text"]), st["glow"])
-    # Premiere package: every line as a transparent full frame, positioned as in the video
+    # Premiere package: every line as a transparent full frame, placed as in the video
     lines_dir = os.path.join(folder, "lines")
     os.makedirs(lines_dir, exist_ok=True)
     for i, b in enumerate(blocks):

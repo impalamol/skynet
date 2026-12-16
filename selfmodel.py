@@ -122,7 +122,7 @@ class SelfModel:
         now = time.time()
         f["name"] = "SKYNET"
         f["nature"] = ("a program: Python code running a local language model, a procedural face, "
-                       "a voice and sensors on one Windows computer")
+                       "a voice, a camera and a microphone on one Windows computer")
         ok.add("identity")
 
         f["born"] = datetime.datetime.fromtimestamp(self.life["born"]).strftime("%d %B %Y, %I:%M %p")

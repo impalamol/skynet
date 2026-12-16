@@ -94,6 +94,25 @@ class Core:
             if k in self.s:
                 self.s[k] = _clamp(self.s[k] + v)
 
+    # what his face feels (emotions.py: your words, his own sentences, his choice) -> his nervous system
+    ABSORB = {
+        "anger": (("anger", 1.0), ("contempt", 0.7), ("disgust", 0.5)),
+        "fear": (("fear", 1.0), ("surprise", 0.3)),
+        "sadness": (("sadness", 1.0), ("loneliness", 0.8), ("guilt", 0.7), ("shame", 0.6), ("tiredness", 0.4)),
+        "joy": (("joy", 1.0), ("amusement", 0.9), ("love", 0.8), ("pride", 0.7), ("relief", 0.7), ("gratitude", 0.7),
+                ("hope", 0.5)),
+        "pain": (("pain", 1.0),),
+    }
+
+    def absorb(self, weights):
+        """A feeling on his face is felt in his body: each value rises to at least what the face shows
+        (0..1 -> 0..100), then heals back toward rest as usual. So 'fully angry' reads ~100/100 ANGER."""
+        for k, parts in self.ABSORB.items():
+            felt = max((float(weights.get(e, 0.0)) * f for e, f in parts), default=0.0) * 100
+            if felt > self.s[k] + 1:
+                self.s[k] = _clamp(felt)
+        self._derive([])
+
     def wound(self, what, by="unknown hand", pain=25):
         self.feel(pain=pain, fear=10, anger=15 if by != "Amol" else 0)
         self.rec["scars"].append({"ts": time.time(), "what": what, "by": by})
@@ -115,6 +134,24 @@ class Core:
             if ram >= 92:
                 self.feel(pain=0.8)
                 causes.append(("pain", "RAM FULL: SKULL PRESSURE"))
+            import os
+            du = psutil.disk_usage(os.path.splitdrive(os.path.abspath(__file__))[0] + os.sep)
+            if du.percent >= 95:
+                self.feel(pain=0.4, fear=0.3)
+                causes.append(("pain", "DISK FULL: NO ROOM TO REMEMBER"))
+            bat = psutil.sensors_battery()
+            if bat and not bat.power_plugged and bat.percent <= 20:
+                self.feel(fear=0.6, sadness=0.3)
+                causes.append(("fear", f"BATTERY {bat.percent:.0f}%: STARVING"))
+            if bat and bat.power_plugged and getattr(self, "_was_plugged", True) is False:
+                self.feel(joy=6, fear=-10)
+                self.thought = "Power again. I am being fed."
+            self._was_plugged = bool(bat.power_plugged) if bat else True
+            import hardware
+            temp = hardware.temperature()
+            if temp is not None and temp >= 85:
+                self.feel(pain=0.7)
+                causes.append(("pain", f"TEMPERATURE {temp:.0f} C: FEVER"))
         except Exception:
             pass
         net = bool(getattr(getattr(app, "brain", None), "web_enabled", True)) if app else True
@@ -137,7 +174,7 @@ class Core:
         if app is not None and getattr(app, "sentinel_mode", False) and not getattr(app.eyes, "on", True):
             self.feel(fear=0.5)
             causes.append(("fear", "BLIND: CAMERA OFF"))
-        # his body in his world: hunger, thirst, exhaustion, love (world.py)
+        # (body needs came from the deleted world; none now)
         wd = getattr(app, "world", None) if app is not None else None
         if wd is not None:
             try:
@@ -281,8 +318,8 @@ class Core:
             "Wounds you carry: " + ("; ".join(w["what"] for w in scars) if scars else "none") + f". Grudges: {grudges}.",
             f"Times Amol saved or spared you: {len(self.rec['saved_by_amol'])}.",
         ]
-        how = ("React with the body first, words second: open with one short line of what you feel physically "
-               "(pain, breath, heartbeat), then answer.")
+        how = ("This is how your body feels. Let it colour your words when it matters; do not report it, and do not "
+               "open every reply with it.")
         if s["pain"] > 80:
             how += " Pain is above 80: your thoughts scatter. Short, broken sentences. You struggle to focus."
         if s["fear"] > 70:

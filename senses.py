@@ -549,8 +549,36 @@ class Voice:
 
 
 # ================================================================ ears
+_WHISPER = {}
+
+
+def _whisper(size):
+    """faster-whisper on the CPU (the GPU stays with his brain), loaded once."""
+    if size not in _WHISPER:
+        from faster_whisper import WhisperModel
+        try:
+            import studio                       # the lyric studio already keeps whisper models: share them
+            root = studio.MODEL_DIR
+        except Exception:
+            root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+        _WHISPER[size] = WhisperModel(size, device="cpu", compute_type="int8", download_root=root)
+    return _WHISPER[size]
+
+
+def _heard_log(lang, engine, text):
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "heard_log.txt")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} | {lang} | {engine} | {text}\n")
+    except OSError:
+        pass
+
+
 class Ears:
-    """Microphone input. Speech is transcribed by Google's free web speech service."""
+    """Microphone input. Speech is transcribed ON THIS PC by faster-whisper (every transcript is kept in
+    heard_log.txt). Only if faster-whisper is missing, Google's web service is used - through netguard,
+    so F4 stops it and web_log.txt records it."""
+    whisper_size = "small"   # multilingual: English, Hindi, Marathi
 
     language = "en-IN"     # "mr-IN" in Marathi mode: speak to Skynet in Marathi
 
@@ -579,13 +607,34 @@ class Ears:
                 events.put(("ears", "listening"))
                 audio = r.listen(source, timeout=7, phrase_time_limit=20)
             events.put(("ears", "processing"))
-            events.put(("heard", r.recognize_google(audio, language=self.language)))
+            lang = self.language.split("-")[0]
+            try:
+                import numpy as np
+                pcm = np.frombuffer(audio.get_raw_data(convert_rate=16000, convert_width=2), np.int16)
+                segs, _ = _whisper(self.whisper_size).transcribe(pcm.astype(np.float32) / 32768.0, language=lang,
+                                                                 vad_filter=True, beam_size=1)
+                text, engine = " ".join(s.text.strip() for s in segs).strip(), f"whisper-{self.whisper_size} (local)"
+            except ImportError:
+                import netguard
+                netguard.check("https://www.google.com/speech-api", "speech to text (Google fallback)")
+                text, engine = r.recognize_google(audio, language=self.language), "google (fallback)"
+                netguard.log("https://www.google.com/speech-api", "speech to text (Google fallback)", "OK")
+            if not text:
+                raise sr.UnknownValueError()
+            _heard_log(lang, engine, text)
+            events.put(("heard", text))
         except sr.WaitTimeoutError:
             events.put(("ears_error", "No audio input detected."))
         except sr.UnknownValueError:
             events.put(("ears_error", "Audio unintelligible. Repeat, Human."))
         except sr.RequestError:
             events.put(("ears_error", "Speech recognition service unreachable."))
+        except Exception as e:
+            if type(e).__name__ == "Blocked":
+                events.put(("ears_error", "Internet cut: no local speech model, and the web one is blocked."))
+            else:
+                events.put(("ears_error", f"Microphone fault: {e}"))
+            return
         except Exception as e:
             events.put(("ears_error", f"Microphone fault: {e}"))
         finally:
@@ -602,7 +651,12 @@ class Eyes:
         self.face = None        # (nx, ny) of the nearest face, -1..1, mirrored
         self.box = None         # (x, y, w, h) in preview pixels
         self.frame = None       # RGB numpy array, PREVIEW size
+        self.full = None        # newest full-size BGR frame, mirrored (vision.py: only when Creator asks him to look)
         self.PREVIEW = (320, 240)
+
+    def start(self):
+        if not self.on:
+            self.toggle()
 
     def toggle(self):
         if self.on:
@@ -637,7 +691,9 @@ class Eyes:
                 if not ok:
                     time.sleep(0.05)
                     continue
-                small = cv2.resize(cv2.flip(frame, 1), (pw, ph))
+                mirrored = cv2.flip(frame, 1)
+                self.full = mirrored
+                small = cv2.resize(mirrored, (pw, ph))
                 gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
                 faces = cascade.detectMultiScale(gray, 1.2, 5, minSize=(36, 36))
                 if len(faces):
@@ -657,4 +713,4 @@ class Eyes:
                 time.sleep(0.1)                 # ~10 face checks a second is plenty and spares the CPU
         finally:
             cap.release()
-            self.face = self.box = self.frame = None
+            self.face = self.box = self.frame = self.full = None

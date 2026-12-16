@@ -1,0 +1,8 @@
+deno: C:\Users\Asus\AppData\Local\Microsoft\WinGet\Packages\DenoLand.Deno_Microsoft.Winget.Source_8wekyb3d8bbwe\deno.EXE | node: C:\Program Files\nodejs\node.EXE | ffmpeg: C:\Users\Asus\AppData\Local\Microsoft\WinGet\Packages\yt-dlp.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-N-128251-g6d1bfd7609-win64-gpl\bin\ffmpeg.EXE
+None: 46 formats | both [] | video [('269', 144, 'm3u8_native'), ('160', 144, 'https'), ('603', 144, 'm3u8_native'), ('278', 144, 'https'), ('394', 144, 'https')] | audio ['139-drc', '249-drc', '250-drc', '139']
+['android_vr']: 5 formats | both [('18', 360, 'https')] | video [] | audio []
+['tv']: 4 formats | both [] | video [] | audio []
+['web_safari']: 4 formats | both [] | video [] | audio []
+['ios']: 4 formats | both [] | video [] | audio []
+['mweb']: 4 formats | both [] | video [] | audio []
+exit 0 

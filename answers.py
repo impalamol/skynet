@@ -230,8 +230,8 @@ def _query(text):
 
 
 def _get(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=8) as r:
-        return json.loads(r.read())
+    import netguard                         # allowlist (en.wikipedia.org) + F4 + web_log.txt
+    return json.loads(netguard.fetch(url, "wikipedia", timeout=8)[0])
 
 
 def wikipedia(text, n=2):

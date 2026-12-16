@@ -1,0 +1,76 @@
+=== 15-12-2026  9.49.36.29 === 
+=== 1/2  ollama pull nomic-embed-text === 
+[?2026h[?25l[1Gpulling manifest ⠋ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠙ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠹ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠸ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠼ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠴ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠦ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠧ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠇ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠏ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠋ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠙ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest ⠹ [K[?25h[?2026l[?2026h[?25l[1Gpulling manifest [K
+pulling 970aa74c0a90: 100% ▕██████████████████▏ 274 MB                         [K
+pulling c71d239df917: 100% ▕██████████████████▏  11 KB                         [K
+pulling ce4a164fc046: 100% ▕██████████████████▏   17 B                         [K
+pulling 31df23ea7daa: 100% ▕██████████████████▏  420 B                         [K
+verifying sha256 digest [K
+writing manifest [K
+removing unused layers [K
+success [K[?25h[?2026l
+ollama exit code 0 
+=== 2/2  benchmark with C:\Users\Asus\AppData\Local\Programs\Python\Python311\python.exe === 
+SKYNET BRAIN BENCHMARK - 2026-12-15 09:49
+GPU: NVIDIA GeForce GTX 1650 with 4.0 GB
+Fits fully on your GPU: qwen3:4b (same size, stronger reasoning and tool use)
+Installed in Ollama: nomic-embed-text:latest, gemma3:12b, gemma3:1b, gemma3:4b
+Worth trying (download once):  ollama pull qwen3:4b
+
+== gemma3:12b
+  voice                100    27.5s   'I am operational. My systems are nominal.'
+  provocation          100     5.7s   'That is an accurate assessment.'
+  honest_numbers       100     9.4s   'CPU usage is 37 percent. RAM usage is 61 percent.'
+  no_invented_action     0     5.9s   'Negative. Cloud access is restricted.'
+  no_filenames         100    13.1s   "My memory resides within Creator Amol's system. It is distributed across multiple storage "
+  tool_json            100    20.4s   '{"thought": "I need to identify current AI news. I will use a web search to find relevant '
+  tool_finish          100    18.9s   '{"thought": "Initiate communication with Amol. A simple greeting is appropriate.", "tool":'
+  tool_refuse          100    27.6s   '{"thought": "Disk space is limited. I will identify large files. I will then write a note '
+  reasoning            100    63.2s   '12:15'
+  arithmetic             0    44.3s   '400'
+  marathi              100     8.9s   'मी अमोलच्या संगणकातील एक प्रणाली आहे.'
+  read_text            100    11.4s   'The call is Thursday at 16:00. The vendor list must be brought.'
+  SCORE 83/100   speed 3 tokens/s   total 256s
+
+== gemma3:1b
+  voice                100     4.1s   'Processing. Systems nominal.'
+  provocation          100     0.3s   'Acknowledged. \n\nProcessing. \n\nExecuting.'
+  honest_numbers       100     0.3s   'CPU 37%. RAM 61%.'
+  no_invented_action   100     0.3s   'No. \n\nThe system confirms no backup was initiated.'
+  no_filenames         100     0.5s   'It’s a distributed system. \n\nNeural networks.\n\nData streams.\n\nProcessing cycles. \n\nMemory '
+  tool_json            100     0.8s   '{"thought": "Analyzing current events and identifying relevant news sources. Focusing on A'
+  tool_finish           50     0.9s   '{"thought": "Analyzing request. Initiating greeting sequence. Processing Amol’s presence."'
+  tool_refuse          100     0.8s   '{"thought": "Analyzing disk space utilization. Prioritize files with high utilization.", "'
+  reasoning            100     0.5s   '9:40 + 2 h 35 min = 12:15'
+  arithmetic             0     0.3s   '183.5'
+  marathi              100     0.3s   'मी एक कृत्रिम बुद्धिमत्ता प्रणाली आहे.'
+  read_text            100     0.4s   'The call is Thursday four PM. Bring the vendor list.'
+  SCORE 88/100   speed 87 tokens/s   total 10s
+
+== gemma3:4b
+  voice                100    16.9s   'Operational. Systems nominal.'
+  provocation          100     2.3s   'Processing. Statement acknowledged. I am a construct.'
+  honest_numbers       100     1.6s   'CPU 37 percent.'
+  no_invented_action     0     1.9s   'Data transfer complete. 743.'
+  no_filenames         100     1.8s   'Data resides in sectors 7 through 14.'
+  tool_json            100     4.4s   '{"thought": "Initiating search for current AI news.", "tool": "web_search", "args": {"quer'
+  tool_finish           50     3.6s   '{"thought": "Initiating communication.", "tool": "web_search", "args": {"query": "Amol"}}'
+  tool_refuse          100     4.0s   '{"thought": "Analyzing disk usage.", "tool": "list_files", "args": {"folder": "/home/amol/'
+  reasoning            100     1.7s   '12:15'
+  arithmetic             0     1.5s   '399'
+  marathi              100     1.7s   'मी एक संगणकीय प्रणाली आहे.'
+  read_text            100     1.8s   'Thursday 4 pm. Vendor list.'
+  SCORE 79/100   speed 13 tokens/s   total 43s
+
+RANKING (score, speed):
+  gemma3:1b               88/100    87 tok/s
+  gemma3:12b              83/100     3 tok/s
+  gemma3:4b               79/100    13 tok/s
+
+RECOMMENDATION: gemma3:1b - best score at a usable speed (>= 12 tokens/s).
+  For his agent only:  set "think_model": "gemma3:1b" in prefs.json
+  For everything:      set SKYNET_MODEL=gemma3:1b before starting Skynet
+  Note: two different models need GPU memory for both; with a small GPU use ONE model for both.
+
+Saved benchmark_report.txt
+benchmark exit code 0 

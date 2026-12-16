@@ -88,7 +88,7 @@ class Perimeter:
         try:
             procs, remote, drives = self._snapshot()
         except Exception as e:
-            self._emit("fault", f"Perimeter sensors failed: {e}")
+            self._emit("fault", f"Perimeter check failed: {e}")
             self.active = False
             return
         known_names = set(procs.values())
