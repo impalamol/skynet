@@ -1,0 +1,32 @@
+=== 16-12-2026 17.54.17.71 === 
+Collecting youtube-transcript-api
+  Downloading youtube_transcript_api-1.2.6-py3-none-any.whl.metadata (26 kB)
+Collecting yt-dlp
+  Downloading yt_dlp-2026.12.12-py3-none-any.whl.metadata (185 kB)
+     ------------------------------------- 185.4/185.4 kB 33.6 kB/s eta 0:00:00
+Collecting defusedxml<0.8.0,>=0.7.1 (from youtube-transcript-api)
+  Downloading defusedxml-0.7.1-py2.py3-none-any.whl.metadata (32 kB)
+Requirement already satisfied: requests in c:\users\asus\appdata\local\programs\python\python311\lib\site-packages (from youtube-transcript-api) (2.34.2)
+Requirement already satisfied: charset_normalizer<4,>=2 in c:\users\asus\appdata\local\programs\python\python311\lib\site-packages (from requests->youtube-transcript-api) (3.5.3)
+Requirement already satisfied: idna<4,>=2.5 in c:\users\asus\appdata\local\programs\python\python311\lib\site-packages (from requests->youtube-transcript-api) (3.18)
+Requirement already satisfied: urllib3<3,>=1.26 in c:\users\asus\appdata\local\programs\python\python311\lib\site-packages (from requests->youtube-transcript-api) (2.8.0)
+Requirement already satisfied: certifi>=2023.5.7 in c:\users\asus\appdata\local\programs\python\python311\lib\site-packages (from requests->youtube-transcript-api) (2026.7.22)
+Downloading youtube_transcript_api-1.2.6-py3-none-any.whl (486 kB)
+   --------------------------------------- 486.3/486.3 kB 97.0 kB/s eta 0:00:00
+Downloading yt_dlp-2026.12.12-py3-none-any.whl (3.2 MB)
+   ---------------------------------------- 3.2/3.2 MB 113.0 kB/s eta 0:00:00
+Downloading defusedxml-0.7.1-py2.py3-none-any.whl (25 kB)
+Installing collected packages: yt-dlp, defusedxml, youtube-transcript-api
+Successfully installed defusedxml-0.7.1 youtube-transcript-api-1.2.6 yt-dlp-2026.12.12
+
+[notice] A new release of pip is available: 24.0 -> 26.3.1
+[notice] To update, run: python.exe -m pip install --upgrade pip
+pip exit 0 
+languages: ['en (auto)']
+lines: 26
+  [2s] the life you know
+  [5s] all the stuff you take for granted it's
+  [10s] not gonna last
+  [13s] [Music]
+  [17s] imagine a world of permanent darkness
+DONE 

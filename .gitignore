@@ -51,3 +51,37 @@ village.json.tmp
 village-log.txt
 creator-log.enc
 creator-log.enc.tmp
+memory.txt
+log.txt
+state.json
+state.json.tmp
+village_backup_before_end.zip
+# self-check output (written every reply)
+self_awareness.json
+change.log
+self_snapshot.json
+# YouTube videos he watched (his memory)
+videos.json
+videos.json.tmp
+# web / reading logs (local)
+web_log.txt
+youtube_log.txt
+instagram_log.txt
+# his lessons about talking to Creator (private)
+lessons.json
+lessons.json.tmp
+# his autonomy: goals, log, notes, proposals (local)
+goals.json
+goals.json.tmp
+agent_state.json
+agent_state.json.tmp
+agent_log.txt
+agent_workspace/
+benchmark_report.txt
+# what he sees, hears and remembers (private)
+deepmem.enc
+deepmem.enc.tmp
+camera_frame.jpg
+camera_frames/
+heard_log.txt
+models/

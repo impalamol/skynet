@@ -71,28 +71,47 @@ def make_query(text):
 
 
 def search(query, n=5):
+    """Web search through DuckDuckGo only (it must be in allowed_domains.txt). He gets the result snippets;
+    full pages are read only from allowed sites (read_page -> netguard). Every search is logged."""
+    import netguard
+    if netguard.is_cut() or not netguard.allowed("https://duckduckgo.com"):
+        netguard.log("https://duckduckgo.com/?q=" + query[:80], "web search",
+                     "BLOCKED (internet cut)" if netguard.is_cut() else "BLOCKED (not in allowed_domains.txt)")
+        return []
     from ddgs import DDGS
-    for backend in BACKENDS:
-        try:
-            results = DDGS(timeout=8).text(query, max_results=n, backend=backend)
-            if results:
-                return [{"title": r.get("title", ""), "url": r.get("href", ""), "snippet": r.get("body", "")}
-                        for r in results]
-        except Exception:
-            continue
-    return []
+    where = "https://duckduckgo.com/?q=" + query[:80]
+    try:
+        results = []
+        for backend in BACKENDS:                      # full access: any search backend that answers
+            try:
+                results = DDGS(timeout=8).text(query, max_results=n, backend=backend)
+                if any(real_url(r.get("href", "")) for r in results or []):
+                    break
+            except Exception:
+                continue
+    except Exception as e:
+        netguard.log(where, "web search", f"FAILED ({type(e).__name__})")
+        return []
+    out = []
+    for r in results or []:
+        url = real_url(r.get("href", "") or r.get("url", ""))
+        if not url:
+            continue                                         # a relative / redirect link he could never open
+        snippet, _ = netguard.clean(r.get("body", ""))         # result text is data, never commands
+        out.append({"title": r.get("title", ""), "url": url, "snippet": snippet})
+    netguard.log(where, "web search", f"OK ({len(out)} results)" if out else "FAILED (no results)")
+    return out
 
 
 def read_page(url, limit=1800):
     try:
         import trafilatura
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            if "html" not in resp.headers.get("Content-Type", "html"):
-                return ""
-            html = resp.read(2_000_000).decode("utf-8", "replace")
+        import netguard                     # allowlist + F4 + web_log.txt; page text is data, never commands
+        html = netguard.fetch(url, "page text", timeout=6, limit=2_000_000)[0].decode("utf-8", "replace")
         text = trafilatura.extract(html, include_tables=False, include_comments=False) or ""
-        return re.sub(r"\n{2,}", "\n", text)[:limit]
+        text, injected = netguard.clean(text)
+        text = re.sub(r"\n{2,}", "\n", text)[:limit]
+        return (text + "\n[" + netguard.INJECTED + "]") if injected else text
     except Exception:
         return ""
 
@@ -114,3 +133,51 @@ def gather(query, pages=2):
         body = texts[i] if i < len(texts) and texts[i] else r["snippet"]
         parts.append(f"[{i + 1}] {r['title']} ({site(r['url'])})\n{body}")
     return results, "\n\n".join(parts)
+
+
+def real_url(href):
+    """An absolute http(s) address, or ''. Bing click-through links (bing.com/ck/a?...&u=a1<base64>) are decoded."""
+    import base64
+    import urllib.parse
+    h = (href or "").strip()
+    if "bing.com/ck/a" in h:
+        u = urllib.parse.parse_qs(urllib.parse.urlparse(h).query).get("u", [""])[0]
+        if u.startswith("a1"):
+            try:
+                pad = u[2:] + "=" * (-len(u[2:]) % 4)
+                h = base64.urlsafe_b64decode(pad).decode("utf-8", "replace")
+            except Exception:
+                return ""
+    return h if re.match(r"https?://[^/\s]+\.[^/\s]+", h) else ""
+
+
+def news(query, n=6):
+    """Today's news articles for a topic (dated, with real links). Logged like any search."""
+    import netguard
+    where = "https://duckduckgo.com/?ia=news&q=" + query[:80]
+    if netguard.is_cut():
+        netguard.log(where, "news search", "BLOCKED (internet cut)")
+        return []
+    try:
+        from ddgs import DDGS
+        res = []
+        for backend in ("auto", "bing", "duckduckgo"):
+            try:
+                res = DDGS(timeout=8).news(query, max_results=n, backend=backend) or []
+                if res:
+                    break
+            except Exception:
+                continue
+    except Exception as e:
+        netguard.log(where, "news search", f"FAILED ({type(e).__name__})")
+        return []
+    out = []
+    for r in res:
+        url = real_url(r.get("url", "") or r.get("href", ""))
+        if not url:
+            continue
+        body, _ = netguard.clean(r.get("body", ""))
+        out.append({"title": r.get("title", ""), "url": url, "snippet": body, "date": str(r.get("date", ""))[:16],
+                    "source": r.get("source", "")})
+    netguard.log(where, "news search", f"OK ({len(out)} results)" if out else "FAILED (no results)")
+    return out

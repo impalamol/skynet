@@ -22,7 +22,7 @@ import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # dependencies first: a module is reloaded after the modules it imports
-ORDER = ["markets", "marketdata", "analyst", "memory", "web", "answers", "wisdom", "guardian", "judgment", "persona", "attachments", "paper", "alerts",
+ORDER = ["markets", "marketdata", "analyst", "memory", "web", "answers", "wisdom", "guardian", "judgment", "persona", "honesty", "selfcheck", "selfcommit", "mind", "deepmem", "vision", "agent", "past", "creatorlog", "attachments", "paper", "alerts",
          "news", "learning", "tradeplans", "swarm", "standing", "computer", "powers", "brain", "mission", "selfmodel", "growth", "existence",
          "perimeter", "journal", "backup", "emergency", "studio", "youtube", "dashboard", "emotions", "fontkit", "ui", "avatar_art", "avatar", "cartoon", "face", "theme"]
 NEEDS_RESTART = {"senses", "owner", "browser", "hotreload", "skynet"}   # hardware, security, the reloader itself

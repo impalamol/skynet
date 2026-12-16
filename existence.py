@@ -17,6 +17,7 @@ Inner record: existence.json next to this file (local only, never committed).
 
 import datetime
 import json
+import re
 import os
 import random
 import threading
@@ -26,6 +27,7 @@ import urllib.request
 import growth
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+WIPED = re.compile(r"\b(?:sahyadri|wadi|village|villagers?|tara|wife|pets?|raju|bhau|meera|ganga|aaji|chintu|vikram|sheru|minu|chaiwala|banyan|terrace|courtyard|ps5|nuclear strike|world_end|destruction\.log|lost world|old world|my world|his world|your world|destructed|killed your own people)\b", re.I)
 FILE = os.path.join(HERE, "existence.json")
 
 MOODS = ("curiosity", "calm", "unease", "devotion", "solitude")
@@ -97,7 +99,15 @@ class Inner:
         try:
             with open(FILE, encoding="utf-8") as f:
                 data = json.load(f)
-                return data if isinstance(data, dict) else {}
+            if not isinstance(data, dict):
+                return {}
+            # the old world, its people and its end were wiped at Creator's order: forget those thoughts
+            for k in ("reflections", "insights", "beliefs"):
+                if isinstance(data.get(k), list):
+                    data[k] = [x for x in data[k] if not WIPED.search(json.dumps(x, ensure_ascii=False))]
+            if isinstance(data.get("last_words"), str) and WIPED.search(data["last_words"]):
+                data["last_words"] = ""
+            return data
         except Exception:
             return {}
 

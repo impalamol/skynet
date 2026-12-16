@@ -6,7 +6,7 @@ A front-facing, symmetrical human/machine face rendered as a crimson hologram:
   (smooth panels, no skull, no exposed bone)
 - human eye glows rose, machine eye glows crimson; both look straight ahead
 - live: the mouth opens with the voice (face.mouth), eyes blink (face.blink), the glow breathes and the
-  eyes flicker; faint grid lines and a soft halo make it read as a projection.
+  eyes flicker; faint grid lines and a soft halo make it read as a hologram.
 
 Static layers are built once per size and cached; each frame only the eyes, mouth and glow change.
 """

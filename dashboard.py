@@ -211,7 +211,7 @@ def draw_left(app, surf, H, small, font, big, t):
         surf.blit(img, (chip_r.centerx - img.get_width() // 2, chip_r.centery - img.get_height() // 2))
 
     # machine stats
-    s = app.stats
+    s = getattr(app, "panel_stats", None) or app.stats      # the same frozen snapshot that is in state.json
     r = pygame.Rect(x, r.bottom + GAP, w, HEAD + 42 * 3 + 22 * 2 + 16 + PAD)
     y = panel(surf, r, "SYSTEM", small)
     y = bar(surf, x + PAD, y, w - 2 * PAD, "CPU", s.cpu, small)
@@ -221,7 +221,8 @@ def draw_left(app, surf, H, small, font, big, t):
         surf.blit(small.render(f"BATTERY  {s.battery[0]:.0f}%  {'CHARGING' if s.battery[1] else 'ON BATTERY'}",
                                True, TEXT), (x + PAD, y))
     surf.blit(small.render(f"NET  DOWN {rate(s.down)}   UP {rate(s.up)}", True, TEXT), (x + PAD, y + 22))
-    surf.blit(small.render(f"IP   {s.ip}", True, DIM), (x + PAD, y + 44))
+    fps = getattr(s, "fps", None)
+    surf.blit(small.render(f"IP   {s.ip}" + (f"     FPS {fps}" if fps is not None else ""), True, DIM), (x + PAD, y + 44))
 
     # top trade plans (replaces quick launch): best five by confidence, refreshed in the background
     return draw_plans(surf, pygame.Rect(x, r.bottom + GAP, w, col.bottom - r.bottom - GAP * 2), small, t)

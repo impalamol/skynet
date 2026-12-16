@@ -1,0 +1,3 @@
+# allowed_domains.txt - * = full network access: every public website.
+# (His own PC and your home network stay closed; F4 still cuts everything; every call is in web_log.txt.)
+*
