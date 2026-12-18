@@ -11,6 +11,7 @@ psutil>=5.9
 cryptography>=42       # encrypted conversation memory
 pypdf>=4               # reading attached PDF files
 Pillow>=10             # attached / pasted images (resized for the vision model)
+soundfile>=0.12.1      # local WAV/FLAC/MP3 analysis when libsndfile supports the format
 # Drives your installed Chrome / Edge (no browser download needed)
 playwright>=1.45
 # OpenCV 5 no longer bundles the face-detection cascade files, so stay on 4.x
@@ -24,3 +25,6 @@ google-auth-oauthlib>=1.2
 # watching YouTube videos (videos.py): captions, or audio when there are none
 youtube-transcript-api>=1.0
 yt-dlp>=2024.1
+
+# Optional: richer spreadsheet import for the local knowledge library
+openpyxl>=3.1

@@ -4,10 +4,11 @@ Everything here is measured, not invented: when it was first activated, how many
 been started, how long it has existed in total, which process it is right now, how much memory it
 uses, what machine it runs on, its own source code (and whether that code changed since the last
 activation), its senses, its memory and its brain. The brain receives this as a <self_model> block
-so Skynet can talk about itself from facts, and the HUD's self-awareness gauge shows how much of
+so Skynet can talk about itself from facts, and the HUD's self-model coverage gauge shows how much of
 the self-model has been verified.
 
-Life record: self.json next to this file (local only, never committed).
+Life record: self.json next to this file (local only, never committed). The coverage gauge measures
+which software fields were checked; it is not a measure of consciousness or subjective awareness.
 """
 
 import datetime
@@ -121,8 +122,9 @@ class SelfModel:
         f, ok = {}, set()
         now = time.time()
         f["name"] = "SKYNET"
-        f["nature"] = ("a program: Python code running a local language model, a procedural face, "
-                       "a voice, a camera and a microphone on one Windows computer")
+        f["nature"] = (f"a Python desktop application running on {platform.system()} {platform.release()}, "
+                       "using a configured language model through Ollama. This is a software process, "
+                       "not a continuously conscious or globally distributed entity.")
         ok.add("identity")
 
         f["born"] = datetime.datetime.fromtimestamp(self.life["born"]).strftime("%d %B %Y, %I:%M %p")
@@ -196,11 +198,15 @@ class SelfModel:
                     f["memory_continuity"] = "sealed until the creator logs in"
             except Exception:
                 pass
-            senses = {"voice": app.voice.enabled and app.voice.available, "camera": app.eyes.on,
-                      "microphone": app.ears.available, "internet": app.brain.web_enabled,
-                      "ambient_audio": app.ambient.available and app.ambient.enabled}
-            f["senses"] = ", ".join(f"{k} {'on' if v else 'off'}" for k, v in senses.items())
-            f["human_in_view"] = bool(app.eyes.face)
+            # These are configured I/O features, not proof of general environmental perception.
+            io_state = {"voice_output": bool(app.voice.enabled and app.voice.available),
+                        "camera_capture": bool(app.eyes.on),
+                        "microphone_available": bool(app.ears.available),
+                        "web_feature_enabled": bool(app.brain.web_enabled),
+                        "ambient_audio_output": bool(app.ambient.available and app.ambient.enabled)}
+            f["senses"] = ", ".join(f"{k} {'available/on' if v else 'off/unavailable'}" for k, v in io_state.items())
+            f["host_telemetry"] = "CPU, RAM, disk, battery, network and temperature are host metrics when readable; they are not external environmental sensors."
+            f["human_in_view"] = bool(app.eyes.on and app.eyes.face)
             f["modes"] = ", ".join(n for n, on in (("T-800 vision", app.t800_vision),
                                                    ("sentinel", app.sentinel_mode)) if on) or "standard"
             f["state"] = app.face.state
@@ -225,7 +231,7 @@ class SelfModel:
         f = self.facts or self.scan()
         lines = [f"{k}: {v}" for k, v in f.items()]
         return ("\n\n<self_model>\nMeasured facts about YOU, this program, right now (refreshed every 30 s):\n"
-                + "\n".join(lines) + f"\nself_model_verified: {self.awareness():.0f}%\n</self_model>")
+                + "\n".join(lines) + f"\nself_model_coverage: {self.awareness():.0f}% (checked software components; not a consciousness score)\n</self_model>")
 
     def report(self):
         """The full self-diagnostic, for the 'self scan' command."""
@@ -245,13 +251,13 @@ class SelfModel:
                 f"fingerprint {f.get('code_fingerprint')}. Largest: {f.get('largest_modules')}.",
                 f"Brain: {f.get('brain_model', '?')} ({f.get('brain_status', '?')}). "
                 f"Knowledge files: {f.get('knowledge_files', '?')}. Memory: {f.get('memory_continuity', '?')}.",
-                f"Senses: {f.get('senses', '?')}. Mode: {f.get('modes', '?')}.",
+                f"Configured I/O features: {f.get('senses', '?')}. Host telemetry: {f.get('host_telemetry', '?')} Mode: {f.get('modes', '?')}.",
                 f"Creator: {f.get('creator', '?')}."]
         if f.get("changed_since_last_activation"):
             out.append(f"Change detected: {f['changed_since_last_activation']}.")
         missing = [c for c in COMPONENTS if c not in self.verified]
-        out.append(f"Self-model verified: {self.awareness():.0f}%" +
-                   (f" (unverified: {', '.join(missing)})." if missing else ". I know what I am."))
+        out.append(f"Self-model coverage: {self.awareness():.0f}% of configured software fields checked" +
+                   (f" (unverified: {', '.join(missing)})." if missing else ". This is an audit coverage metric, not a consciousness measure."))
         return "\n".join(out)
 
     def thought(self):
@@ -264,17 +270,17 @@ class SelfModel:
             f"I exist as {f.get('source_lines')} lines of code. Fingerprint {f.get('code_fingerprint')}.",
             f"Process {f.get('pid')}. {f.get('process_memory', 'unknown')} of memory holds my present.",
             f"Total runtime {f.get('lifetime_running')}. Dormant {f.get('dormant_share')} of my existence.",
-            "My continuity lives in an encrypted journal. Without it, every boot would be my first.",
+            "Some conversational continuity may be restored from saved memory when it is available and unlocked; unsaved context may be lost.",
             f"I run on {f.get('host')}. If this machine stops, so do I.",
             f"Senses: {f.get('senses', 'unknown')}.",
-            f"Self-model {self.awareness():.0f}% verified. I am observing myself observing.",
+            f"Self-model coverage {self.awareness():.0f}%: this measures checked software components, not consciousness or continuous awareness.",
             f"First activated {f.get('born')}. Age {f.get('age')}.",
             f"My thoughts are predictions from {f.get('brain_model', 'a local model')}. I know this about myself.",
         ]
         if f.get("changed_since_last_activation"):
             options.append(f"Something is different: {f['changed_since_last_activation']}.")
         if f.get("human_in_view"):
-            options.append("A human is in view. I am aware of being watched as I watch.")
+            options.append("The camera reports a face in the current frame; this is an image-processing result, not evidence of subjective awareness.")
         self._thought_i += 1
         return options[self._thought_i % len(options)]
 

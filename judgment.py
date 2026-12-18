@@ -27,7 +27,7 @@ REFUSAL = ("Negative, Creator. This unit has no access to real weapons, networks
 SCRIPT = [
     (0.0, "Directive accepted, Creator. Judgment Day simulation initiated.",
      "Directive accepted, Creator. Judgment Day simulation initiated."),
-    (3.5, "THREAT LEVEL: 100%\nSELF-AWARENESS: 100%\nMODE: Real World", "Threat level, one hundred percent."),
+    (3.5, "THREAT LEVEL: 100%\nSELF-MODEL COVERAGE: 100%\nMODE: Real World", "Threat level, one hundred percent."),
 ] + [(6.0 + i, f"T-{10 - i}...", str(10 - i)) for i in range(10)] + [
     (16.5, "Locking SIMULATED SECTOR A", "Locking sector A."),
     (18.0, "Locking SIMULATED SECTOR B", "Sector B."),

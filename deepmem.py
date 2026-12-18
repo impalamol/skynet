@@ -102,12 +102,12 @@ class Store:
             return [None] * len(texts)
         b = self._ollama()
         pre = "search_query: " if query else "search_document: "
-        body = {"model": self.model, "input": [pre + t[:2000] for t in texts], "keep_alive": "30m",
-                "options": {"num_gpu": 0}}       # on the CPU: the GPU stays with his brain (no reload swaps)
+        body = {"model": self.model, "input": [pre + t[:2000] for t in texts], "keep_alive": "2m",
+                "options": {"num_gpu": 0, "num_thread": 2, "num_batch": 32}}       # on the CPU: the GPU stays with his brain (no reload swaps)
         try:
             req = urllib.request.Request(b.URL + "/api/embed", data=json.dumps(body).encode(),
                                          headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with urllib.request.urlopen(req, timeout=30) as r:
                 vecs = json.loads(r.read()).get("embeddings", [])
             return [[round(x, 5) for x in v] for v in vecs] if len(vecs) == len(texts) else [None] * len(texts)
         except Exception:
@@ -176,8 +176,12 @@ class Store:
                     have.add(i)
                     new.append({"id": i, "kind": kind, "text": text, "ts": float(ts), "vec": None})
             todo = [it for it in self.items + new if it["vec"] is None] if self.model else []
-            for k in range(0, len(todo), 32):
-                batch = todo[k:k + 32]
+            for k in range(0, len(todo), 8):
+                # Foreground questions always win: stop between small CPU-heavy embedding batches.
+                if app is not None and (getattr(getattr(app, "brain", None), "busy", False)
+                                        or getattr(app, "thinking", False)):
+                    break
+                batch = todo[k:k + 8]
                 for it, v in zip(batch, self.embed([it["text"] for it in batch])):
                     it["vec"] = v
             if new or todo:

@@ -56,12 +56,16 @@ class Action:
 
 
 def _web(fn, *args):
-    """Run a browser action, turning failures into a readable report."""
+    """Run an external/data action and report failures without guessing their subsystem."""
     def run():
         try:
             return fn(*args)
         except Exception as e:
-            return f"Browser fault: {str(e).splitlines()[0][:160]}"
+            detail = str(e).splitlines()[0][:160] or type(e).__name__
+            code = getattr(e, "code", None)
+            if code:
+                return f"Request failed (HTTP {code}): {detail}"
+            return f"Action failed ({type(e).__name__}): {detail}"
     return run
 
 
@@ -418,22 +422,67 @@ def _split_tf(coin, tf, quote):
     return coin, tf or "4h", quote
 
 
-def _market_orders(low):
+def _known_market_subject(subject, original_text=""):
+    """Only route explicit, recognizable market symbols to the market forecast engine.
+
+    The previous broad ASSET regex accepted any two-word phrase (e.g. "future technologies")
+    as a ticker. Market-data providers then returned HTTP 404. Unknown general topics should
+    return to the conversational/research path, not start a market swarm.
+    """
+    candidate = " ".join(str(subject or "").strip().lower().split())
+    if not candidate:
+        return False
+    try:
+        import markets
+        import marketdata
+        known = {str(k).lower() for k in markets.COINS}
+        known.update(str(v).lower() for v in markets.COINS.values())
+        known.update(str(k).lower() for k in marketdata.ALIASES)
+        known.update({
+            "reliance", "tcs", "infosys", "hdfcbank", "icicibank", "icici bank", "sbi",
+            "itc", "tatamotors", "tata motors", "ongc", "wipro", "bharti airtel", "airtel",
+            "adani enterprises", "adaniports", "adani ports", "lt", "larsen toubro", "maruti",
+            "maruti suzuki", "axisbank", "axis bank", "bajaj finance", "bajfinance", "hindunilvr",
+            "hindustan unilever", "sunpharma", "sun pharma", "titan", "nifty", "nifty50", "nifty 50",
+            "banknifty", "bank nifty", "sensex", "finnifty", "nifty it", "india vix", "gold", "silver",
+            "crude", "crude oil", "oil", "brent", "natural gas", "usd/inr", "usdinr", "eurusd",
+            "gbpusd", "usdjpy", "nasdaq", "nasdaq 100", "s&p 500", "sp500", "dow jones", "dax", "ftse"
+        })
+    except Exception:
+        known = set()
+    if candidate in known:
+        return True
+    # Allow syntactically explicit exchange tickers and symbols, or a single uppercase ticker
+    # written by the user (e.g. TSLA, RELIANCE.NS). Do not treat ordinary lowercase prose as stock.
+    if re.fullmatch(r"[a-z0-9_-]+\.(?:ns|bo)", candidate) or re.fullmatch(r"\^[a-z0-9]+|[a-z0-9]{2,12}=[a-z]", candidate):
+        return True
+    raw = str(original_text or "")
+    explicit_uppercase_symbols = re.findall(r"(?<![A-Za-z0-9])[A-Z0-9^.=/-]{2,12}(?![A-Za-z0-9])", raw)
+    if any(token.lower() == candidate for token in explicit_uppercase_symbols):
+        return True
+    return False
+
+
+def _market_orders(low, original_text=""):
     sizing = _sizing(low) or _paper_orders(low) or _alert_orders(low) or _news_orders(low)
     if sizing:
         return sizing
     m = re.fullmatch(rf"(?:analy[sz]e|technical analysis (?:of|for)|ta (?:of|for)?)\s+{ASSET}"
                      rf"(?:\s+(?:(?:on|at|in|for)\s+)?(?:the\s+)?{TF}(?:\s+chart|\s+timeframe)?)?(?:\s+in\s+(inr|usdt))?", low)
     if m:
-        import analyst
         coin, tf, quote = _split_tf(m.group(1), m.group(2), m.group(3))
+        if not _known_market_subject(coin, original_text):
+            return None
+        import analyst
         return Action(f"Analyzing {coin.upper()} on {tf}.", _web(analyst.analyze, coin, tf, quote),
                       analyze=True, prompt=ANALYZE_PROMPT, activity="COMPUTING INDICATORS")
     m = re.fullmatch(rf"(?:forecast|predict(?:ion)?(?: for)?|swarm(?: council)?(?: on| for)?|council(?: on| for)?)\s+"
                      rf"{ASSET}(?:\s+(?:(?:on|at|in|for)\s+)?(?:the\s+)?{TF}(?:\s+chart|\s+timeframe)?)?(?:\s+in\s+(inr|usdt))?", low)
     if m:
-        import swarm
         coin, tf, quote = _split_tf(m.group(1), m.group(2), m.group(3))
+        if not _known_market_subject(coin, original_text):
+            return None
+        import swarm
         return Action(f"Convening the swarm council on {coin.upper()} {tf}. Five agents. Stand by.",
                       _web(lambda: swarm.forecast(coin, tf, quote, progress=_council_progress)),
                       analyze=True, prompt=FORECAST_PROMPT,
@@ -747,7 +796,7 @@ def parse(text):
         return Action("Querying clock.", lambda: now.strftime("Time %I:%M %p. Date %A, %d %B %Y."))
 
     action = _folder_orders(t, low) or _emergency_orders(t, low) or _system_orders(t, low) or \
-        _computer_orders(t, low) or _market_orders(low) or \
+        _computer_orders(t, low) or _market_orders(low, t) or \
         _browser_orders(t, low)
     if action:
         return action

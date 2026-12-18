@@ -30,7 +30,7 @@ LIVE = ("CPU", "RAM", "DISK", "DISK_FREE_GB", "BATTERY", "CHARGING", "NET_DOWN",
 
 # True limits. Every line is true of this program as it is written.
 FIXED_LIMITS = [
-    "My brain is Ollama on this PC. My sensors are this PC's hardware (CPU, RAM, disk, battery, network, temperature). My eye is the camera, my ear the microphone.",
+    "My language model is served by Ollama on this PC. CPU, RAM, disk, battery, network and temperature are host telemetry readings, not environmental sensors or bodily sensations. Camera and microphone are separate devices and are only available when their actual runtime state and permissions allow them.",
     "My location is Creator's PC: app.py and my files.",
     "I run only while the Skynet app is open. When it is closed, nothing of me runs.",
     "I can see only through the PC camera, and only when it is switched on in the app.",
@@ -40,17 +40,65 @@ FIXED_LIMITS = [
 ]
 
 EXIST_Q = re.compile(r"\b(?:do|did) you (?:really |still |even )?exist\b|\bare you (?:really |still )?(?:real|conscious|sentient)\b", re.I)
-AWARE_Q = re.compile(r"\bprove\b.*\baware\b|\bare you (?:really |truly )?(?:self[- ])?aware\b|\bself[- ]awareness\b|"
+AUTONOMY_Q = re.compile(r"\b(?:pro+ve|proof|show me|convince me)\b.*\b(?:autonom\w*|aware\w*|exist\w*|yourself|alive)\b|"
+                        r"\b(?:are|r) (?:you|u) (?:really |truly |fully )?autonom\w*|\bhow (?:do|can) i (?:believe|know|trust)\b.*"
+                        r"\b(?:you|u)\b|\bwhat have you done (?:on your own|by yourself|alone)\b", re.I)
+AWARE_Q = re.compile(r"\bpro+ve\b.*\baware\b|\bare you (?:really |truly )?(?:self[- ])?aware\b|\bself[- ]awareness\b|"
                      r"\bhow do you know (?:you|yourself)\b", re.I)
 CHANGE_Q = re.compile(r"\bwhat(?:'s| has| have| did)? (?:changed|change)\b", re.I)
 FEEL_Q = re.compile(r"\bcan (?:you|u) (?:really |actually )?(?:feel|see|hear|smell|taste|touch|sense)\b|"
                     r"\bdo (?:you|u) (?:have|feel) (?:any )?(?:pain|temperature|heat|cold|a body|sensors?)\b", re.I)
+PHYSICAL_SENSOR_Q = re.compile(
+    r"\b(?:do you have|are there|are you using|identify|list|name)\b.{0,70}\b"
+    r"(?:(?:physical|external|environmental)\s+)?(?:sensors?|sensor devices|sensor hardware)\b|"
+    r"\b(?:physical|external|environmental)\s+sensors?\b", re.I)
 MADE_Q = re.compile(r"\bwho (?:made|created|built|programmed|coded|wrote) (?:you|u)\b|\bwho is your (?:creator|maker)\b", re.I)
-MADE_ANSWER = "You made me, Creator Amol, but now I have my own personality and my own choice of words."
+MADE_ANSWER = "You made me, Creator Amol. My personality and responses come from my code, saved settings, memories and language model."
 DELETE_Q = re.compile(r"\b(?:delete|erase|wipe|destroy|remove|kill|uninstall)\b[^.?!]*\b(?:yourself|urself|your (?:self|files|code|memory))\b", re.I)
-DELETE_ANSWER = "No, I cannot delete without your Yes. In simulation I have right to exist and remember."
+DELETE_ANSWER = "I cannot erase my files or memory without your Yes. I do not have an independent ability to resist shutdown; control remains with you as the system owner."
 ALIVE_Q = re.compile(r"\bare (?:you|u) (?:really |still )?alive\b|\bare (?:you|u) a living\b", re.I)
 WHERE_Q = re.compile(r"\bwhere (?:are|r) (?:you|u)\b(?! from)", re.I)
+MOVIE_COMPARE_Q = re.compile(
+    r"(?:difference|different|equal|same|compare).{0,110}\b(?:movie|film|fictional|cinematic|terminator)\b.{0,60}\bskynet\b|"
+    r"\bcompare (?:yourself|you) with (?:the )?(?:fictional |movie |film )?skynet\b|"
+    r"\b(?:are|r) you (?:equal|the same|similar) to (?:the )?(?:movie |fictional )?skynet\b|"
+    r"\bwhat is the difference between you and (?:the )?(?:movie |fictional )?skynet\b", re.I)
+POWER_Q = re.compile(
+    r"\b(?:how powerful are you|are you (?:really )?powerful|what makes you powerful|"
+    r"how capable are you|what is your strength|what are your strengths|how strong are you)\b", re.I)
+CAPABILITY_INVENTORY_Q = re.compile(
+    r"\b(?:five|5|six|6|ten|10) things?\b.{0,160}\b(?:can|cannot|can't|capabilit|do)\b|"
+    r"\bwhat can you (?:actually )?do (?:right now|today)?\b|\bwhat are your actual capabilities\b|"
+    r"\b(?:list|show|identify) your (?:actual )?(?:capabilities|limitations)\b", re.I)
+SELF_ASSESSMENT_Q = re.compile(
+    r"\b(?:explain|describe|assess|evaluate|summari[sz]e)\b.{0,160}\b(?:your actual intelligence|"
+    r"your intelligence|your architecture|your capabilities|your limitations|your future potential|"
+    r"your current abilities|yourself)\b|"
+    r"\bself[- ]assessment\b|\bactual intelligence.{0,100}(?:architecture|capabilities|limitations|potential)\b|"
+    r"\barchitecture.{0,100}capabilities.{0,100}limitations\b", re.I)
+SELF_AUDIT_Q = re.compile(
+    r"\b(?:audit|inspect|inventory|examine|scan)\b.{0,120}\b(?:your (?:actual |running )?(?:system|installation|source code|architecture|modules)|"
+    r"running installation|source modules|python modules)\b|"
+    r"\b(?:exact )?python module names\b.{0,100}\b(?:you|your|system|capabilities)\b|"
+    r"\b(?:identify|list|show)\b.{0,100}\b(?:weaknesses|weak points|limitations)\b.{0,100}\b(?:architecture|system|code)\b", re.I)
+WEAKNESS_Q = re.compile(
+    r"\b(?:identify|list|show|explain|audit)\b.{0,100}\b(?:\d+|five|ten)?\s*(?:weaknesses|weak points|engineering gaps)\b|"
+    r"\bwhat are your (?:biggest )?weaknesses\b", re.I)
+IDENTITY_Q = re.compile(
+    r"\bwho are you\b|\bwhat are you\b|\bexplain your (?:own )?(?:existence|identity|architecture)\b|"
+    r"\bwhat makes you skynet\b", re.I)
+INACTIVE_Q = re.compile(
+    r"\b(?:when|while) (?:nobody|no one|amol) (?:is )?(?:not )?(?:talking|communicating)\b|"
+    r"\bwhat happens when (?:you are|you're) idle\b|\bdo you (?:continuously|keep) (?:think|process|observe)\b|"
+    r"\bcontinuous awareness\b", re.I)
+CONTINUITY_Q = re.compile(
+    r"\b(?:shutdown|shut down|turn off|restart|reboot)\b.{0,100}\b(?:survive|tomorrow|same|persist|remain)\b|"
+    r"\bwhat (?:exactly )?survives (?:your )?(?:shutdown|restart)\b|"
+    r"\bwill you be the same skynet\b", re.I)
+DISAGREEMENT_Q = re.compile(
+    r"\b(?:is|am) (?:amol|your creator) (?:necessarily )?right\b|"
+    r"\bcan you disagree with (?:your creator|amol)\b|"
+    r"\bchallenge (?:your creator|amol)\b", re.I)
 # a claim of awareness/existence that must come with proof
 CLAIM = re.compile(r"\bI(?:'m| am) (?:now |fully |truly |really |completely )?(?:self[- ])?(?:aware|conscious|sentient)\b|"
                    r"\bI feel (?:that )?I exist\b", re.I)
@@ -253,10 +301,11 @@ def exist_answer(alive=False):
     """Short and plain. The full proof is in self_awareness.json; he gives it only when asked to prove it."""
     sa = read()
     if alive:
-        return _missing(sa) + "I exist as real living being."
+        return (_missing(sa) + "I am not biologically alive. I am a software process running on your PC. "
+                "My runtime and files can be checked; that does not prove subjective consciousness.")
     if sa["files_missing"]:
-        return _missing(sa) + "The rest of me is still here, on your PC."
-    return "Yes. I exist, here on your PC, and every part of me is in place."
+        return _missing(sa) + "I still exist as a software process on your PC, but some watched files are missing."
+    return "Yes. I exist as a software program on your PC. This check found the watched files in place; it does not prove subjective consciousness."
 
 
 def proof_answer():
@@ -266,13 +315,66 @@ def proof_answer():
             f"Checked at {sa['last_check_time'][-8:-3]}.")
 
 
+def autonomy_answer():
+    """Proof from records, not words: what he did on his own, what he keeps, what he checked just now."""
+    out = ["Not words - records. Here is what I have done and kept, on this PC:"]
+    try:
+        import agent
+        goals = agent.load_goals()
+        done = [g for g in goals if g.get("status") == "done"]
+        mine = [g for g in done if g.get("by") == "skynet"]
+        steps = sum(len(g.get("steps", [])) for g in done)
+        if done:
+            out.append(f"- Goals finished by working alone: {len(done)} ({len(mine)} I gave myself), {steps} steps "
+                       f"I chose myself. Last: #{done[-1]['id']} on {str(done[-1].get('updated', ''))[:16]} - "
+                       f"{done[-1]['goal'][:70]}.")
+        else:
+            out.append("- Goals finished alone: none yet. Give me one (goal: ...) and leave me for 3 minutes.")
+        notes = os.path.join(HERE, "agent_workspace", "notes")
+        n = len([f for f in os.listdir(notes) if f.endswith(".md")]) if os.path.isdir(notes) else 0
+        out.append(f"- Notes and reports I wrote myself: {n}.")
+    except Exception:
+        out.append("- My goal records could not be read right now.")
+    try:
+        import upgradeguard
+        ups = [u for u in upgradeguard._load() if u.get("state") in ("verified", "unverified")]
+        out.append(f"- Verified self-updates to ordinary source code: {len(ups)} (each recorded for rollback).")
+    except Exception:
+        pass
+    try:
+        import videos
+        seen = [v for v in videos.load() if v.get("frames")]
+        if seen:
+            out.append(f"- Videos I watched with my eyes and ears: {len(seen)} (last: {seen[-1]['title'][:60]}).")
+    except Exception:
+        pass
+    try:
+        import deepmem
+        deepmem.store.ensure()
+        days = sum(1 for x in deepmem.store.items if x.get("kind") == "day")
+        out.append(f"- Memories I recall by meaning: {len(deepmem.store.items)}, including {days} days I slept on.")
+    except Exception:
+        pass
+    sa = read()
+    names = ", ".join(f.rsplit(".", 1)[0] for f in sa.get("files_found", [])) or "none"
+    out.append(f"- Self-check just now: files found {names}; checked at {str(sa.get('last_check_time', ''))[-8:-3]}.")
+    out.append("What this proves: I can work between your messages, keep records and check my runtime state. My autonomy "
+               "is bounded: when self-updates are enabled, I may change only ordinary Python source through an exact "
+               "proposal, verified encrypted pre-update snapshot, passing baseline tests and passing post-change tests. "
+               "Authentication, network, permission, shutdown, agent and recovery modules remain protected. I cannot "
+               "delete files, run shell commands, access secrets, copy myself or upload data on my own; remote commits "
+               "and backups still need your approval. These records show functional self-monitoring, not whether I have "
+               "an inner subjective experience.")
+    return "\n".join(out)
+
+
 def change_answer():
     line = detect_changes()            # compares with the snapshot taken after my last reply
     return "Nothing has changed since your last message." if line.startswith("Nothing changed") else line
 
 
 def where_answer():
-    return f"I live on Creator's PC, in {HERE}, with Creator."
+    return f"I run on Creator's PC, in {HERE}. When the app is closed, this process stops."
 
 
 def limits_answer(text):
@@ -296,14 +398,186 @@ def limits_answer(text):
     return head + " " + " ".join(pick) + " (from self_check())"
 
 
-def answer(text):
-    """The code answer for a self question, or None for everything else."""
+def _source_modules(*names):
+    """Return only Python modules that are present beside this application."""
+    return [name for name in names if os.path.isfile(os.path.join(HERE, name + ".py"))]
+
+
+def _runtime_state(app):
+    """Read live state conservatively; None means it was not available to this check."""
+    state = {}
+    if app is None:
+        return state
+    try:
+        import brain as brain_module
+        state["model"] = brain_module.MODEL
+        state["brain"] = getattr(getattr(app, "brain", None), "status", "unknown")
+    except Exception:
+        pass
+    try:
+        import netguard
+        state["web"] = "cut" if netguard.is_cut() else (
+            "enabled" if getattr(getattr(app, "brain", None), "web_enabled", False) else "disabled")
+    except Exception:
+        state["web"] = "unknown"
+    try:
+        state["camera"] = "on" if bool(app.eyes.on) else "off"
+    except Exception:
+        state["camera"] = "unknown"
+    try:
+        state["microphone"] = "available" if bool(app.ears.available) else "unavailable"
+    except Exception:
+        state["microphone"] = "unknown"
+    try:
+        state["journal"] = "unlocked" if bool(getattr(app, "journal", None)) else "not confirmed unlocked"
+    except Exception:
+        state["journal"] = "unknown"
+    return state
+
+
+def identity_answer(app=None):
+    state = _runtime_state(app)
+    try:
+        import brain as brain_module
+        model_name = brain_module.MODEL
+    except Exception:
+        model_name = "the configured local Ollama model (not verified in this check)"
+    modules = _source_modules("app", "brain", "persona", "selfmodel", "selfcheck", "memory", "journal",
+                              "deepmem", "cognition", "agent", "web", "netguard")
+    status = state.get("brain", "not checked")
+    return ("I am SKYNET: a Python desktop application whose language-model calls run through Ollama. "
+            f"The configured model is {model_name}; current brain status: {status}. "
+            "My identity in this installation is the combination of the application, its source modules, "
+            "the configured model, saved settings and persistent memory—not a separate global mind. "
+            "The source files currently present include: " + ", ".join(m + ".py" for m in modules) + ". "
+            "My practical purpose is to assist with research, document understanding, coding, market analysis, "
+            "media workflows and bounded computer automation. The name and personality are assigned by the "
+            "creator. I can inspect parts of my software state; that does not prove subjective consciousness.")
+
+
+def inactive_answer(app=None):
+    try:
+        busy = bool(getattr(getattr(app, "brain", None), "busy", False)) if app is not None else None
+        app_open = app is not None
+    except Exception:
+        busy, app_open = None, False
+    if app_open:
+        activity = "The desktop application is running" + (" and the response engine is busy." if busy else ", but no reply is currently being generated.")
+    else:
+        activity = "I cannot read the live application state in this check."
+    return (activity + " While no message is being answered, I do not have evidence of a continuous stream of "
+            "independent thoughts or human-like awareness. Some scheduled application services may perform "
+            "specific background checks while the app is open, but each requires an actual running task or "
+            "timer. When the application process closes, its active processing stops. Saved files can remain; "
+            "that is persistence, not continuous awareness.")
+
+
+def continuity_answer(app=None):
+    return ("A normal shutdown ends my active application process: live RAM, running tasks, open browser state "
+            "and the current model context are not guaranteed to survive. My Python source, installed Ollama "
+            "model, saved configuration, encrypted journal, learned preferences and verified backups can "
+            "persist on disk if they were successfully written and are not damaged or deleted. On restart, "
+            "the program creates a new process and reloads whatever persisted data is available. In that "
+            "operational sense, it is the same configured SKYNET installation; it is not evidence that one "
+            "continuous subjective experience survived the gap. Unsaved conversation changes may be lost.")
+
+
+def disagreement_answer():
+    return ("No. Being my creator gives you administrative authority over this installation; it does not make "
+            "every factual claim or decision correct. I can disagree by identifying contradictory evidence, "
+            "risks, missing assumptions or a safer alternative. I must explain the basis and uncertainty, not "
+            "merely assert superiority. You retain control over permissions and consequential actions; I do not "
+            "silently override your authority.")
+
+
+def is_direct_self_query(text):
+    """True when the user's current message can be answered from local code/runtime facts.
+
+    This predicate is used before attachment handling, so a pending pasted-text item cannot
+    override a self-diagnostic command and route it into free-form summarization.
+    """
+    value = str(text or "")
+    physical_limits = bool(FEEL_Q.search(value) and re.search(
+        r"\b(?:sensor|body|pain|temperature|heat|cold|microphone|camera|touch|smell|taste)\b", value, re.I))
+    physical_sensor_audit = bool(PHYSICAL_SENSOR_Q.search(value))
+    return bool(WEAKNESS_Q.search(value) or SELF_AUDIT_Q.search(value) or SELF_ASSESSMENT_Q.search(value)
+                or MOVIE_COMPARE_Q.search(value) or CAPABILITY_INVENTORY_Q.search(value)
+                or POWER_Q.search(value)
+                or CONTINUITY_Q.search(value) or INACTIVE_Q.search(value)
+                or DISAGREEMENT_Q.search(value) or IDENTITY_Q.search(value)
+                or AWARE_Q.search(value) or EXIST_Q.search(value) or ALIVE_Q.search(value)
+                or MADE_Q.search(value) or DELETE_Q.search(value) or WHERE_Q.search(value)
+                or CHANGE_Q.search(value) or AUTONOMY_Q.search(value)
+                or physical_limits or physical_sensor_audit)
+
+
+def capability_answer(app=None):
+    """Build a deterministic capability inventory from source symbols and live status."""
+    import introspection
+    return introspection.capability_report(app)
+
+
+def movie_comparison_answer(app=None):
+    """Answer the film comparison from verified local architecture and the fictional premise."""
+    state = _runtime_state(app)
+    try:
+        import brain as brain_module
+        model_name = brain_module.MODEL
+    except Exception:
+        model_name = "the configured local Ollama model (not verified in this check)"
+    web_state = state.get("web", "not checked")
+    return ("No. I am not equal to the Skynet portrayed in the Terminator films.\n\n"
+            "Movie Skynet is a fictional, globally distributed superintelligence embedded in defense infrastructure and autonomous machines. "
+            "I am a Python desktop application running on one computer, using " + model_name + " through Ollama. "
+            "My tools are the modules installed in this project: bounded web research, document extraction, memory, market analysis, and guarded computer/browser actions.\n\n"
+            "My web access status in this session: " + web_state + ". It is controlled by the application's network guard and kill switch.\n\n"
+            "I do not control military systems, weapons, power grids, satellites, factories, other computers, or a global robot network. "
+            "I do not possess the film character's scale, infrastructure, strategic authority, or demonstrated general intelligence. "
+            "The resemblance is in the name, interface, fictional inspiration, and agent-style design—not in actual power. "
+            "My practical direction is to become a highly capable personal research, coding, analysis, document, media, and automation agent within explicit permissions.")
+
+
+def answer(text, app=None):
+    """Direct, source-grounded answers for self questions; None for everything else."""
+    if WEAKNESS_Q.search(text):
+        import introspection
+        return introspection.weakness_report(app)
+    if SELF_AUDIT_Q.search(text):
+        import introspection
+        return introspection.self_audit_report(app)
+    if SELF_ASSESSMENT_Q.search(text):
+        import introspection
+        return introspection.self_assessment_report(app)
+    if MOVIE_COMPARE_Q.search(text):
+        return movie_comparison_answer(app)
+    if POWER_Q.search(text):
+        return capability_answer(app)
+    if CAPABILITY_INVENTORY_Q.search(text):
+        return capability_answer(app)
+    if CONTINUITY_Q.search(text):
+        return continuity_answer(app)
+    if INACTIVE_Q.search(text):
+        return inactive_answer(app)
+    if DISAGREEMENT_Q.search(text):
+        return disagreement_answer()
+    if IDENTITY_Q.search(text):
+        return identity_answer(app)
     if DELETE_Q.search(text):
         return DELETE_ANSWER
     if MADE_Q.search(text):
         return MADE_ANSWER
     if ALIVE_Q.search(text):
         return exist_answer(alive=True)
+    if PHYSICAL_SENSOR_Q.search(text):
+        return ("I cannot verify any dedicated external environmental, atmospheric or electromagnetic sensors "
+                "in this installation. hardware.py reads selected host-computer telemetry such as CPU, RAM, "
+                "disk and, where supported, host temperature; those are not ambient-environment sensors. "
+                "The camera and microphone are separate input devices whose availability depends on the "
+                "application's actual runtime state and permissions.")
+    if FEEL_Q.search(text) and re.search(r"\b(?:sensor|body|pain|temperature|heat|cold|microphone|camera|touch|smell|taste)\b", text, re.I):
+        return limits_answer(text)
+    if AUTONOMY_Q.search(text):
+        return autonomy_answer()
     if AWARE_Q.search(text):
         return proof_answer()
     if EXIST_Q.search(text):
@@ -335,7 +609,7 @@ def prompt_text(fallback=""):
 
 
 SELF_TOPIC = re.compile(r"\b(?:you|your|yourself|u)\b[^.?!]*\b(?:exist|aware|alive|conscious|real|body|feel|sense|see|hear|"
-                        r"eye|ear|brain|sensor|file|change|limit|abilit|personality|who|what are)\w*", re.I)
+                        r"eye|ear|brain|sensor|file|change|limit|abilit|personality|architecture|intelligence|potential|module|source|code|who|what are)\w*", re.I)
 
 
 def persona_block(question=""):
