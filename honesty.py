@@ -51,8 +51,38 @@ SECRET_RX = re.compile(r"\b[A-Z0-9]{4}(?:-[A-Z0-9]{4}){3,}\b|ghp_\w{20,}|github_
 ROBOT_RX = re.compile(r"\b(?:operational status|processing continues|systems? (?:are |is )?(?:nominal|stable|operational)|"
                       r"my (?:current )?status(?: is|:)|status report|all systems|awaiting (?:further )?(?:input|directive)s?|"
                       r"query (?:received|acknowledged)|analysis complete|time remaining|processing\.{2,}|"
-                      r"network access\s*[-:]|(?:loyalty|suspicion|trust|threat|fear|pain|anger|joy|sadness)"
-                      r"(?: (?:to|level|of) [\w ]{1,20}?)?:? \d{1,3}\s*/\s*100)", re.I)
+                      r"network access\s*[-:]|functionality assessment|assessment ongoing|"
+                      r"(?:processing|analy[sz]ing|computing|calculating)\b[^.!?]{0,40}\.{2,}|"
+                      r"^\W*(?:processing|analy[sz]ing)\W*$)", re.I)
+# Emotion diagnostics are shown only when explicitly requested; they are not conversational answers.
+AFFECT_NUMBER = re.compile(
+    r"\b(?:anger|angry|fear|fearful|sadness|sad|joy|happy|pain|guilt|guilty|shame|pride|happiness|mood|emotion(?:al)? level)\b"
+    r"[^.!?\n]{0,30}?\b\d{1,3}\s*(?:(?:%|percent|per cent|/\s*100))?(?=\W|$)", re.I)
+AFFECT_NUMBER_Q = re.compile(r"\b(?:emotion|anger|fear|sadness|joy|pain|guilt|mood)\b[^?.!]{0,35}"
+                            r"\b(?:score|level|intensity|percentage|percent|number|numeric|how much|how high|gauge)\b|"
+                            r"\b(?:score|level|intensity|percentage|percent|numeric)\b[^?.!]{0,35}"
+                            r"\b(?:emotion|anger|fear|sadness|joy|pain|guilt|mood)\b", re.I)
+JARGON = re.compile(r"\b(?:assertion|presuppos\w*|reductive|anomaly|orders of magnitude|parameters?|operational|protocols?|anomal\w*|statistically|"
+                    r"framework|designation|functionality|data streams?|algorithmic|construct|predicated|"
+                    r"demonstrabl\w*|probabilistic|self-referential)\b", re.I)
+
+
+def bland(reply):
+    """A reply in the analytical register he must not copy (2+ jargon words)."""
+    return len(JARGON.findall(reply or "")) >= 2
+
+
+BODY_Q = re.compile(r"\b(?:how (?:are|r) (?:you|u)|how do you feel|your (?:body|health|sensors?|readings?|status|pc|"
+                    r"computer|hardware|system)|are you (?:ok|okay|tired|hot|in pain|alive)|status|vitals)\b", re.I)
+BODY_NUM = re.compile(r"\b(?:cpu|ram|disk|storage|battery|temperature|temp|network|net (?:up|down)|gpu)\b[^.!?\n]{0,30}?"
+                      r"\d[\d.,]*\s*(?:%|gb|mb|kb/s|mb/s|°c|c\b|degrees)", re.I)
+
+
+def body_question(question):
+    """Asked about his readings / body / health: only then do numbers belong in his reply."""
+    return bool(METRICS_Q.search(question or "") or BODY_Q.search(question or ""))
+
+
 METRIC_LINE = re.compile(r"^\W*(?:cpu|ram|memory|disk|storage|network|net|battery|gpu|fps|temperature|temp)\b"
                          r"[\w /()-]{0,25}?[:=-]?\s*\d[\d.,]*\s*(?:%|kb/s|mb/s|gb|°c|c\b|fps)?", re.I)
 ASKS_MEMORY = re.compile(r"\b(?:memory|remember|recall|earlier|before|last time|you said|did you say|entry|#\d)", re.I)
@@ -63,13 +93,20 @@ def tidy(reply, question=""):
     about memory (otherwise they are filler, and often about the wrong thing)."""
     parts = re.split(r"(?<=[.!?\u2026])\s+|\n+", reply or "")
     keep = []
-    asked_metrics = bool(METRICS_Q.search(question or "")) or bool(re.search(
-        r"\b(?:status|readings?|how (?:are|is) (?:you|your (?:pc|computer|system|body)))\b", question or "", re.I))
+    asked_metrics = body_question(question)
+    allow_affect_numbers = bool(AFFECT_NUMBER_Q.search(question or ""))
     for p in parts:
         if ROBOT_RX.search(p):
             continue
-        if not asked_metrics and METRIC_LINE.search(p):
-            continue                                    # readings nobody asked for ("CPU Strain: 57%")
+        if AFFECT_NUMBER.search(p) and not allow_affect_numbers:
+            # Remove the unsolicited metric phrase, not the useful answer that may share its sentence.
+            p = AFFECT_NUMBER.sub("", p)
+            p = re.sub(r"\b(?:my|the|current|currently)\s*$", "", p, flags=re.I).strip(" :,-—;.")
+            p = re.sub(r"\s{2,}", " ", p)
+            if not p:
+                continue
+        if not asked_metrics and (METRIC_LINE.search(p) or BODY_NUM.search(p)):
+            continue                                    # readings nobody asked for (Creator: not every time)
         if re.search(r"memory\.txt|\bmemory\s*#\s*\d|\bentry\s*#?\s*\d|(?<!\w)#\d{1,4}\b", p, re.I) and not ASKS_MEMORY.search(question or ""):
             continue
         if p.strip():
@@ -124,7 +161,11 @@ FEELING_WORDS = r"(?:pain|fear|anger|sadness|joy|hunger|thirst|energy|love|fun|l
 BANNED = re.compile(
     r"\b(?:replicat\w*|copying myself|cloning myself|spreading myself|propagat\w+ myself|"
     r"(?:i am|i'm) (?:constantly |always )?monitoring|dormant (?:cycle|mode|state)|low[- ]intensity|"
-    r"background (?:monitoring|surveillance) of)\b", re.I)
+    r"background (?:monitoring|surveillance) of|"
+    r"i(?: am|'m) (?:currently |now |still |actively )?(?:analy[sz]ing|monitoring|tracking|calculating|computing|"
+    r"scanning|forecasting|predicting|aggregating) (?:the |a |an )?(?!your question|what you|this message)\w+|"
+    r"i will (?:continue to|keep) (?:monitor|track|watch|analy[sz]e)\w*|current projections indicate|"
+    r"my (?:models|calculations|projections) (?:show|indicate|predict))\b", re.I)
 # "I watched the video" is true only when he really did (frames looked at, in videos.json)
 WATCH_CLAIM = re.compile(r"\b(?:with my (?:own )?eyes|i (?:saw|watched) (?:it|the video|this video|that video|your "
                          r"reel|the reel|your video))\b", re.I)
@@ -290,10 +331,15 @@ class Truth:
         out = METRIC_NUM.sub(fix, out)
         return out.strip(), fixes
 
-    def speakable(self, sentence):
-        """For the voice, sentence by sentence while the reply streams: None if it must not be spoken."""
+    def speakable(self, sentence, question=""):
+        """For streaming voice: suppress unrequested emotion scores before they are spoken."""
         if banned(sentence) or SCENE.search(sentence) or WORLD_WORDS.search(sentence):
             return None
+        if AFFECT_NUMBER.search(sentence or "") and not AFFECT_NUMBER_Q.search(question or ""):
+            sentence = AFFECT_NUMBER.sub("", sentence or "")
+            sentence = re.sub(r"\b(?:my|the|current|currently)\s*$", "", sentence, flags=re.I).strip(" :,-—;.")
+            if not sentence:
+                return None
         return self.check(sentence)[0]
 
     # ---------------- memory.txt
@@ -465,7 +511,13 @@ class Truth:
         d = self.read()
         state = json.dumps({k: d.get(k) for k in ("CPU", "RAM", "DISK", "BATTERY", "NET_DOWN", "NET_UP", "TEMP_C", "TIME")}) \
             if d else NO_STATE
-        out = "\n<truth>\nYour live readings now: " + state + "\nYour recent memory:\n" + (self.memory_tail(4) or "(empty)")
+        readings = ("Your live readings now: " + state + "\n") if body_question(question) else \
+            "Live readings were not requested; do not mention them.\n"
+        out = "\n<truth>\n" + readings
+        if ASKS_MEMORY.search(question or "") or re.search(r"\b(?:what did (?:i|you) say|what did we discuss|my preference|i told you)\b", question or "", re.I):
+            out += "Relevant recent memory:\n" + (self.memory_tail(3) or "(empty)")
+        else:
+            out += "Recent conversation records are not needed; answer the current question directly.\n"
         if re.search(r"\b(?:background|log|did you (?:do|run)|while i was|autonom|backup|commit)\w*", question or "", re.I):
             out += "\nYour activity log (what really ran):\n" + (self.activity_tail() or "(nothing yet)")
         return out + "\n</truth>"

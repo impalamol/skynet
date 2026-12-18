@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 
 UA = {"User-Agent": "SkynetDesktop/1.0 (personal assistant; local app)"}
+LOOKUP_TIMEOUT = max(2.0, min(6.0, float(__import__("os").environ.get("SKYNET_LOOKUP_TIMEOUT", "4"))))
 HEDGE = re.compile(r"insufficient data|i (?:do not|don'?t) (?:know|have (?:that|this|any|enough|reliable))|"
                    r"not sure|cannot (?:confirm|determine|verify|find)|no (?:reliable |verified )?(?:information|data|record)|"
                    r"unable to (?:find|determine|confirm|verify)|beyond my (?:knowledge|training)|i lack", re.I)
@@ -231,7 +232,7 @@ def _query(text):
 
 def _get(url):
     import netguard                         # allowlist (en.wikipedia.org) + F4 + web_log.txt
-    return json.loads(netguard.fetch(url, "wikipedia", timeout=8)[0])
+    return json.loads(netguard.fetch(url, "wikipedia", timeout=LOOKUP_TIMEOUT)[0])
 
 
 def wikipedia(text, n=2):
@@ -271,3 +272,33 @@ def wikipedia(text, n=2):
 
 def reference_block(articles):
     return "\n\n".join(f"[{t}] (wikipedia.org)\n{x}" for t, x, _ in articles)
+
+
+# ---------------------------------------------------------------- closed-world logic
+def logical_inference(text):
+    """Answer a common invalid categorical inference without web lookup or an LLM guess.
+
+    Supported form: 'All A are B. Some B <predicate>. Does it follow that some A
+    <same predicate>?' The conclusion is not entailed: the B that satisfy the
+    predicate may be outside A.
+    """
+    t = " ".join(str(text or "").strip().split())
+    pattern = re.compile(
+        r"\ball\s+(?P<a>[a-z][a-z -]*?)\s+are\s+(?P<b>[a-z][a-z -]*?)\s*[.!?]\s*"
+        r"some\s+(?P=b)\s+(?P<predicate>(?:live|lives|lived|exist|exists|are|is|have|has|"
+        r"can|may|might|often|sometimes)\b[^.!?]*)[.!?]\s*"
+        r"(?:does it necessarily follow|does it follow|does that mean)\s+that\s+some\s+"
+        r"(?P=a)\s+(?P=predicate)\s*[?!.]?",
+        re.I,
+    )
+    m = pattern.search(t)
+    if not m:
+        return ""
+    a, b, predicate = m.group("a").strip(), m.group("b").strip(), m.group("predicate").strip()
+    return (
+        "NO. The second statement only says that some " + b + " " + predicate +
+        "; it does not say that any of them are " + a + ". "
+        "Counterexample: all " + a + " are " + b + ", while the " + b + " that " +
+        predicate + " are outside the group of " + a + ". Both premises can be true "
+        "even when no " + a + " " + predicate + "."
+    )

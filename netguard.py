@@ -48,29 +48,51 @@ def host(url):
 
 
 def _private(h):
-    """His own PC and Creator's home network (router, Ollama, other devices) are never fetched from web text."""
+    """Fail closed for local, reserved, or unresolved destinations (including DNS aliases)."""
     import ipaddress
     import socket
-    if h in ("localhost",) or h.endswith((".local", ".lan", ".internal", ".home")):
+    h = (h or "").strip().rstrip(".").lower()
+    if not h or h == "localhost" or h.endswith((".local", ".lan", ".internal", ".home")):
         return True
     try:
-        ip = ipaddress.ip_address(h)
+        addresses = [ipaddress.ip_address(h)]
     except ValueError:
         try:
-            ip = ipaddress.ip_address(socket.gethostbyname(h))
+            rows = socket.getaddrinfo(h, None, type=socket.SOCK_STREAM)
+            addresses = [ipaddress.ip_address(row[4][0].split("%", 1)[0]) for row in rows]
         except (OSError, ValueError):
-            return False
-    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+            # A failed lookup must not turn a questionable hostname into an allowed destination.
+            return True
+    return not addresses or any(not address.is_global for address in addresses)
 
 
 def allowed(url):
-    h = host(url)
-    if not h or not re.match(r"https?://", url if "://" in url else "https://" + url, re.I):
+    raw = url if "://" in url else "https://" + url
+    try:
+        parsed = urllib.parse.urlparse(raw)
+    except ValueError:
+        return False
+    h = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() not in ("http", "https") or not h or parsed.username or parsed.password:
         return False
     d = domains()
-    if "*" in d:                                     # full network access (Creator's choice)
-        return not _private(h)
-    return any(h == x or h.endswith("." + x) for x in d)
+    matched = "*" in d or any(h == x or h.endswith("." + x) for x in d)
+    if not matched:
+        return False
+    # This check applies in both wildcard and explicit-allowlist modes. Otherwise a permitted hostname
+    # could resolve to the router, Ollama, or another private service.
+    return not _private(h)
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate each redirect before urllib sends a request to its destination."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if _cut or not allowed(target):
+            log(target, "redirect", "BLOCKED (unsafe or disallowed redirect)")
+            raise Blocked(CUT_MSG if _cut else NOT_ALLOWED)
+        return super().redirect_request(req, fp, code, msg, headers, target)
 
 
 def cut(on=True):
@@ -106,7 +128,8 @@ def fetch(url, what, timeout=15, limit=3_000_000):
     check(url, what)
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.8"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        opener = urllib.request.build_opener(_SafeRedirectHandler())
+        with opener.open(req, timeout=timeout) as r:
             data, final = r.read(limit), r.geturl()
         if not allowed(final):                       # a redirect off the allowlist is not followed further
             log(url, what, f"BLOCKED (redirected to {host(final)})")

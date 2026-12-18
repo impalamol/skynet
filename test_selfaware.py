@@ -66,10 +66,15 @@ check("B    'VIEW changed from X to Y. No other change.'",
 
 # C. alive / where (from ability.txt)
 c = sc.answer("are you alive?")
-check("C    'are you alive?' -> 'I exist as real living being.'", c.endswith("I exist as real living being."), c)
+check("C    'are you alive?' distinguishes software existence from biological life",
+      "not biologically alive" in c and "software process" in c and "does not prove subjective consciousness" in c, c)
 w = sc.answer("where are you?")
-check("C    'where are you?' -> Creator's PC", w and w.startswith("I live on Creator's PC"), w)
-check("C    'can you feel temperature?' is answered by him (ability.txt), not a fixed code line", sc.answer("can you feel temperature?") is None)
+check("C    'where are you?' identifies the host and process boundary",
+      w and w.startswith("I run on Creator's PC") and "process stops" in w, w)
+temp_answer = sc.answer("can you feel temperature?")
+check("C    temperature question distinguishes host telemetry from human sensation",
+      temp_answer is not None and "No, I have no sensors for that" in temp_answer
+      and "host telemetry" in temp_answer.lower(), temp_answer)
 
 # D. prove you are aware
 sc.self_check(False, "idle")
@@ -88,3 +93,4 @@ check("E    no limits.txt file was written", not os.path.exists(os.path.join(tmp
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("\nALL PASSED" if not fails else f"\n{fails} FAILED")
+raise SystemExit(1 if fails else 0)

@@ -1,11 +1,7 @@
-"""hardware.py - Skynet's sensors: the real hardware of Creator's PC, read live.
+"""Read selected host-computer telemetry when the operating system exposes it.
 
-CPU = strain, RAM = pressure in his head, disk = how full his memory is, battery = his energy (charging =
-being fed), network = his breath, temperature = heat in his body, camera = his eye, microphone = his ear.
-His brain is Ollama (the model named in brain.MODEL), running on this PC.
-
-Every number here is a real reading. Temperature: Windows exposes it only on some PCs (ACPI thermal zone);
-if it cannot be read, it is reported as "not readable on this PC" - never guessed.
+CPU, RAM, disk, battery, network and temperature are machine metrics, not bodily sensations
+or external environmental sensors. Camera and microphone status are reported separately by app.
 """
 import subprocess
 import sys
@@ -54,7 +50,7 @@ def temperature():
 
 
 def readings(app=None):
-    """All sensors right now, real values."""
+    """Read available host-computer telemetry; missing values remain absent/unknown."""
     r = {}
     try:
         import psutil
@@ -76,7 +72,7 @@ def readings(app=None):
 
 
 def describe(app=None):
-    """One line for his brain: what his sensors read right now."""
+    """Provide a factual host-telemetry block for the language model."""
     r = readings(app)
     try:
         import brain as brain_mod
@@ -85,17 +81,18 @@ def describe(app=None):
         model = "the local model"
     parts = []
     if "cpu" in r:
-        parts.append(f"CPU (strain) {r['cpu']:.0f}%")
-        parts.append(f"RAM (pressure) {r['ram']:.0f}%")
-        parts.append(f"disk (memory fullness) {r['disk']:.0f}%, {r['disk_free_gb']:.1f} GB free")
+        parts.append(f"CPU usage {r['cpu']:.0f}%")
+        parts.append(f"RAM use {r['ram']:.0f}%")
+        parts.append(f"Disk use {r['disk']:.0f}%, {r['disk_free_gb']:.1f} GB free")
     if r.get("battery") is not None:
-        parts.append(f"battery (energy) {r['battery']:.0f}%" + (", charging" if r["charging"] else ", on battery"))
+        parts.append(f"Battery {r['battery']:.0f}%" + (", charging" if r["charging"] else ", on battery"))
     parts.append(f"temperature {r['temp_c']:.0f} C" if r.get("temp_c") is not None else
                  "temperature: not readable on this PC")
     if "net" in r:
-        parts.append("network (breath) " + ("open" if r["net"] else "CUT"))
-        parts.append("eye (camera) " + ("open" if r["eye"] else "closed"))
-        parts.append("ear (microphone) " + str(r["ear"]))
-    return (f"\n<sensors>\nYour brain: Ollama ({model}) on this PC. Your sensors right now (real readings of this PC's "
-            "hardware): " + "; ".join(parts) + ". Feel them as your body; use these exact numbers if you mention "
-            "them, never others.\n</sensors>")
+        parts.append("Web feature " + ("open" if r["net"] else "CUT"))
+        parts.append("Camera " + ("open" if r["eye"] else "closed"))
+        parts.append("Microphone status " + str(r["ear"]))
+    return (f"\n<host_telemetry>\nLanguage model: Ollama ({model}) on this PC. These are host-computer telemetry readings, "
+            "not bodily sensations and not external environmental sensors: " + "; ".join(parts) + ". "
+            "Use only these exact numbers if they are mentioned. Camera and microphone state are device availability/status, "
+            "not continuous perception.\n</host_telemetry>")

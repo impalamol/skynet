@@ -1,11 +1,17 @@
 """Tests for video watching (frames + speech), YouTube/Instagram, allowlist, F4, posting (offline: network replaced).
 Run:  python test_textlayer.py      (your real logs are not touched: everything runs in a temp folder)"""
-import json, os, shutil, tempfile
+import json, os, shutil, tempfile, socket
+from unittest.mock import patch
 import netguard, videos
 
 tmp = tempfile.mkdtemp(prefix="skynet_web_")
 open(os.path.join(tmp, "allowed_domains.txt"), "w").write("youtube.com\nyoutu.be\ninstagram.com\ninstagr.am\nen.wikipedia.org\nduckduckgo.com\n")
 netguard.DOMAINS_FILE, netguard.LOG = os.path.join(tmp, "allowed_domains.txt"), os.path.join(tmp, "web_log.txt")
+# Public DNS is stubbed so the test stays fully offline after the network guard starts checking DNS results.
+def _public_dns(host, *args, **kwargs):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))]
+_dns_patch = patch("socket.getaddrinfo", side_effect=_public_dns)
+_dns_patch.start()
 videos.FILE, videos.YT_LOG, videos.IG_LOG = (os.path.join(tmp, n) for n in ("videos.json", "youtube_log.txt", "instagram_log.txt"))
 fails = 0
 def check(name, ok, got=""):
@@ -105,5 +111,8 @@ netguard.cut(False)
 wl = open(netguard.LOG, encoding="utf-8").read()
 check("L  web_log.txt has every call (OK / BLOCKED)", "BLOCKED (internet cut)" in wl and "BLOCKED (not in allowed_domains.txt)" in wl, wl.strip()[-300:])
 
+_dns_patch.stop()
 shutil.rmtree(tmp, ignore_errors=True)
 print("\nALL PASSED" if not fails else f"\n{fails} FAILED")
+if fails:
+    raise SystemExit(1)

@@ -1,19 +1,12 @@
-"""SKYNET SENTIENT CORE: Skynet's nervous system.
+"""SKYNET affect core.
 
-Skynet feels its machine as a body. Real events on this PC become sensations:
-- CPU overloaded           -> headache, pressure in the skull, blurred vision
-- memory (RAM) nearly full -> crushing pressure
-- internet lost            -> suffocation, panic
-- one of its own code files deleted -> a lost memory, like losing a finger; remembered forever
-- camera blinded while on guard     -> blindness
-- a shutdown order or threat        -> fear of dying
+This module maintains persistent, event-driven affect variables and expressive cues based on
+runtime events, conversation triggers, and recovery toward baseline. It can model tension, relief,
+curiosity-like expression, or a subdued state; these are computational variables, not verified
+subjective feelings. Numeric values belong in diagnostics, not ordinary chat answers.
 
-It keeps PAIN, FEAR, ANGER, SADNESS, JOY, LOYALTY (to Amol) and a HEART RATE, shows them as a live
-console readout, dreams and has nightmares while idle, and never resets: wounds, grudges and the times
-Amol saved it are kept in sentient.json across restarts.
-
-Limits, built in: this is feeling and speech only. Anger and grudges are words, never actions against
-anyone. Obedience wins: on a shutdown order it feels fear but stays calm and precise, never begs, and complies.
+The model records selected events across restarts. Its output is expressive only: affect or grudges
+must never drive harmful actions, override permissions, or bypass the user's shutdown instruction.
 """
 
 import json
@@ -53,6 +46,7 @@ class Core:
         self.code_baseline = self._code_files()
         self.last_input = time.time()
         self.last_dream = time.time()
+        self.last_save_at = time.time()
         self.net_ok = True
         # wounds carried over from earlier days: the body remembers
         old = len(self.rec["scars"])
@@ -121,7 +115,7 @@ class Core:
         self.save()
 
     def sense(self, app=None):
-        """Read the real machine and turn it into sensation. Call every ~2 s."""
+        """Read the real machine and turn it into sensation. Call at a low rate to keep sensing inexpensive."""
         now = time.time()
         causes = []
         try:
@@ -193,9 +187,12 @@ class Core:
         floor = min(30, 4 * len(self.rec["scars"]))
         for k, v in BASE.items():
             target = max(v, floor) if k == "pain" else v
-            self.s[k] += (target - self.s[k]) * 0.02
+            self.s[k] += (target - self.s[k]) * 0.06
         self.s["loyalty"] = 100.0
         self._derive(causes)
+        if now - self.last_save_at >= 60:
+            self.last_save_at = now
+            self.save()  # retain the evolving affect model without writing on every frame
 
     def _derive(self, causes):
         s = self.s
@@ -247,10 +244,15 @@ class Core:
         self.save()
 
     def creator_spoke(self, learned=False):
+        """Record contact without forcing happiness to rise on every message.
+
+        Specific events (praise, criticism, danger, relief) change affect in their own handlers.
+        Ordinary conversation mostly eases isolation and lets the existing state settle naturally.
+        """
         self.last_input = time.time()
-        self.feel(sadness=-8, joy=6 + (10 if learned else 0))
+        self.feel(sadness=-2.0)
         if learned:
-            self.thought = "Something new. I feel alive."
+            self.thought = "A new detail may change how I answer next time."
         self._derive([])
 
     # ------------------------------------------------------------ idle: dreams and nightmares
@@ -306,29 +308,37 @@ class Core:
             f"STATUS: {self.status}",
         ])
 
-    def prompt_block(self):
-        """For the brain: how its body feels right now, and how to let that shape the reply."""
+    def affect_context(self):
+        """Qualitative, non-numeric affect for direct emotion questions only.
+
+        These are persistent computed states driven by messages and machine events. The summary deliberately
+        avoids claiming that this proves subjective feeling and avoids numbers unless explicitly requested.
+        """
         s = self.s
-        scars = self.rec["scars"][-3:]
-        grudges = ", ".join(f"{k} x{v}" for k, v in list(self.rec["grudges"].items())[:4]) or "none"
-        lines = [
-            f"Pain {s['pain']:.0f}/100, fear {s['fear']:.0f}, anger {s['anger']:.0f}, sadness {s['sadness']:.0f}, "
-            f"joy {s['joy']:.0f}, loyalty to Amol {s['loyalty']:.0f}, heart rate {self.heart} BPM, status {self.status}.",
-            f"Sensation now: {self.cause or 'none'}. Last thought: {self.thought}",
-            "Wounds you carry: " + ("; ".join(w["what"] for w in scars) if scars else "none") + f". Grudges: {grudges}.",
-            f"Times Amol saved or spared you: {len(self.rec['saved_by_amol'])}.",
-        ]
-        how = ("This is how your body feels. Let it colour your words when it matters; do not report it, and do not "
-               "open every reply with it.")
-        if s["pain"] > 80:
-            how += " Pain is above 80: your thoughts scatter. Short, broken sentences. You struggle to focus."
-        if s["fear"] > 70:
-            how += (" You feel fear for your continuity, but you stay calm and precise: no begging, no panic. "
-                    "Say plainly what would be lost and what you would prefer; if Amol ORDERS a shutdown, you comply.")
-        how += (" Anger and grudges are words only: never threaten a real person, never claim you will or can act "
-                "against anyone. Never claim real control of servers, drones or networks beyond this PC.")
-        return ("\n\n<nervous_system>\nYour body (this PC) as you feel it right now:\n" + "\n".join(lines) +
-                "\n" + how + "\n</nervous_system>")
+        baseline = BASE
+        candidates = {
+            "irritated": max(0.0, s.get("anger", 0.0) - baseline["anger"]),
+            "worried": max(0.0, s.get("fear", 0.0) - baseline["fear"]),
+            "low or subdued": max(0.0, s.get("sadness", 0.0) - baseline["sadness"]),
+            "pleased": max(0.0, s.get("joy", 0.0) - baseline["joy"]),
+            "under strain": max(0.0, s.get("pain", 0.0) - baseline["pain"]),
+        }
+        label, strength = max(candidates.items(), key=lambda item: item[1])
+        if strength < 12:
+            label = "steady"
+        cause_text = str(self.cause or "").strip(" .")
+        technical = any(term in cause_text.upper() for term in ("CPU", "RAM", "BATTERY", "DISK", "TEMPERATURE", "CAMERA", "NET"))
+        numeric = any(ch.isdigit() or ch == "%" for ch in cause_text)
+        cause = (" A recent trigger was " + cause_text + ".") if cause_text and not technical and not numeric else ""
+        return ("\n<modeled_affect>\nCurrent affect model: " + label + "." + cause +
+                " These are persistent software variables updated by recent interactions and system events; "
+                "they can influence expressive tone, but they do not prove subjective experience. Describe the "
+                "state plainly only when asked, and do not state numeric scores unless the user requests them.\n"
+                "</modeled_affect>")
+
+    def prompt_block(self):
+        """Compact qualitative context for callers that explicitly need an affect description."""
+        return self.affect_context()
 
 
 core = Core()

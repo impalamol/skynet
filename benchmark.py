@@ -4,12 +4,10 @@
     python benchmark.py qwen3:8b        # tests only the models you name
 
 What it does:
-1. Reads your GPU and its memory (nvidia-smi) and says which model sizes fit.
-2. Lists the models Ollama has, and suggests which to pull (ollama pull <name>).
-3. Runs each model on 12 Skynet tasks: his voice, honesty, following rules, JSON tool choice for his agent,
-   reasoning, Marathi/Hindi, reading text. Scores each (0-100) and times it (tokens/second).
-4. Writes benchmark_report.txt with a recommendation. Nothing in Skynet is changed: to switch, set
-   "think_model" (his agent) or SKYNET_MODEL (his chat brain) yourself.
+1. Reads GPU and host RAM/CPU, and refuses to benchmark under memory pressure.
+2. Lists installed Ollama models and includes the free Qwen3.5 4B and 2B candidates.
+3. Runs each selected model on 12 fixed tasks and reports heuristic task scores and tokens/second.
+4. Unloads each tested model and writes benchmark_report.txt. It never switches the active model.
 """
 import json
 import re
@@ -25,7 +23,9 @@ REPORT = "benchmark_report.txt"
 # (name, approx GB of GPU memory needed at 8k context, why)
 CANDIDATES = [
     ("gemma3:4b", 4.5, "current brain; sees images"),
-    ("qwen3:4b", 4.0, "same size, stronger reasoning and tool use"),
+    ("qwen3.5:4b", 4.5, "newer open multimodal model with thinking and tool support; benchmark before switching"),
+    ("qwen3.5:2b", 3.2, "smaller fallback when RAM is constrained; may be less capable"),
+    ("qwen3:4b", 4.0, "same-size reasoning/tool-use alternative"),
     ("llama3.1:8b", 6.5, "solid all-rounder, good tool use"),
     ("qwen3:8b", 6.5, "strong reasoning + tool use; best 8B for an agent"),
     ("gemma3:12b", 10.0, "much smarter, sees images (camera vision)"),
@@ -110,9 +110,10 @@ def gpu():
 
 def run(model, task):
     tid, kind, prompt, check = task
-    body = {"model": model, "stream": False, "keep_alive": "5m",
+    body = {"model": model, "stream": False, "keep_alive": "2m",
             "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
-            "options": {"temperature": 0.2, "num_ctx": 8192, "num_predict": 300}}
+            "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 300,
+                        "num_thread": 4, "num_batch": 64}}
     if kind == "json":
         body["format"] = "json"
     if model.startswith("qwen3"):
@@ -133,6 +134,17 @@ def main(names):
     say = lambda s="": (print(s), lines.append(s))
     gname, vram = gpu()
     say("SKYNET BRAIN BENCHMARK - " + time.strftime("%Y-%m-%d %H:%M"))
+    try:
+        import psutil
+        vm = psutil.virtual_memory()
+        cpu_now = psutil.cpu_percent(interval=0.2)
+        say(f"Host RAM: {vm.percent:.0f}% used; {vm.available / (1024 ** 3):.1f} GB available; CPU {cpu_now:.0f}%")
+        if vm.percent >= 88 or vm.available / (1024 ** 3) < 4.5 or cpu_now >= 80:
+            say("BENCHMARK BLOCKED: close other applications and wait until RAM is below 88%, at least 4.5 GB is free, and CPU is below 80%. No model was loaded or changed.")
+            return
+    except Exception as exc:
+        say(f"BENCHMARK BLOCKED: host resources could not be measured ({type(exc).__name__}). No model was loaded or changed.")
+        return
     say(f"GPU: {gname} with {vram} GB" if gname else "GPU: none found by nvidia-smi (CPU only, or not NVIDIA)")
     if vram:
         fits = [f"{n} ({why})" for n, gb, why in CANDIDATES if gb <= vram]
@@ -166,6 +178,11 @@ def main(names):
         speed = round(sum(tps_all) / len(tps_all)) if tps_all else 0
         results.append((pct, speed, m))
         say(f"  SCORE {pct}/100   speed {speed} tokens/s   total {secs_all:.0f}s")
+        # Release each model before testing the next one; small-memory PCs must not accumulate runners.
+        try:
+            _get("/api/generate", {"model": m, "prompt": "", "keep_alive": 0}, timeout=30)
+        except Exception:
+            pass
     say()
     say("RANKING (score, speed):")
     for pct, speed, m in sorted(results, reverse=True):

@@ -85,3 +85,22 @@ camera_frame.jpg
 camera_frames/
 heard_log.txt
 models/
+
+# cognitive feedback statistics and local task outcomes
+cognition_state.json
+cognition_state.json.tmp
+
+# Locally collected knowledge, market-pattern outcomes and generated media
+knowledge_library.sqlite3
+knowledge_library.sqlite3-shm
+knowledge_library.sqlite3-wal
+market_patterns.json
+market_patterns.tmp
+generated_content/
+
+# consented biometric templates and evidence-based personal research notes (local only)
+people.enc
+people.enc.tmp
+people.enc.download
+research_learning.json
+research_learning.json.tmp

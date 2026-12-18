@@ -25,7 +25,7 @@ import traceback
 import pygame
 import fontkit
 
-from face import BG, Face
+from face import BG, Face, theme_tint
 import attachments
 import dashboard
 import theme
@@ -43,6 +43,7 @@ import selfcommit
 import videos
 import netguard
 import mind
+import memory_status
 import agent
 import deepmem
 import vision
@@ -148,7 +149,7 @@ PANEL = (17, 6, 10)
 SENTENCE_END = re.compile(r"([.!?।][\"')\]]?\s+|\n+)")
 PREFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
 FEED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "notifications.json")
-HEAL_VERSION = 8   # bump when App.__init__ gains attributes: a live-reloaded window then adds them (after_reload)
+HEAL_VERSION = 10  # bump when App.__init__ gains attributes: a live-reloaded window then adds them (after_reload)
 FEED_KEEP = 300
 FEED_COLOURS = {"NEWS": (223, 30, 90), "PAPER": (160, 0, 59), "PERIMETER": (250, 123, 141),
                 "YOUTUBE": (160, 0, 59)}
@@ -440,7 +441,7 @@ SELF_COMMIT = re.compile(r"\b(?:commit|push)\b[^.?!]*\b(?:code|yourself|changes|
 
 def backup_destination(text):
     """'take backup on d:\\', 'backup in D drive', 'move yourself to E:\\Safe' -> a folder path, else None.
-    A bare drive becomes <drive>:\SkynetBackup so the copies never land loose in a drive's root."""
+    A bare drive becomes <drive>:\\SkynetBackup so the copies never land loose in a drive's root."""
     m = BACKUP_TO.fullmatch(text.strip(" .!?"))
     if not m:
         return None
@@ -541,6 +542,9 @@ class App:
         self.next_thought = 25.0
         self.sentinel_mode = False
         self.t800_vision = False
+        self.video_chat_active = False   # opt-in: current camera frame accompanies ordinary chat replies
+        self.video_chat_started_camera = False
+        self.video_chat_hands_free = False
         self._view = "CHAT"           # transcript panel tab (see the panel_view property)
         self.panel_tabs = {}
         self.unseen = {"CHAT": 0, "MISSIONS": 0, "BRIEFING": 0}   # tab badges; ALERTS / TRADES count unread
@@ -569,6 +573,12 @@ class App:
             self.prefs = {}
         if not isinstance(self.prefs, dict):
             self.prefs = {}
+        avatar_style = str(self.prefs.get("avatar_style", "classic")).lower()
+        if avatar_style not in {"classic", "avatar", "cartoon"}:
+            avatar_style = "classic"
+        self.face.style = avatar_style
+        self.face.tint = [90.0, 160.0, 255.0] if avatar_style in {"avatar", "cartoon"} else list(theme_tint()["idle"])
+        self.prefs["avatar_style"] = avatar_style
         self.prefs["view"] = "face"                # face only, always
         self.prefs["theme"] = apply_theme(self.prefs.get("theme", "teal"))
         self.ambient.enabled = self.prefs.get("ambient_audio", True) is not False
@@ -987,7 +997,38 @@ class App:
         m = self.AGENT_ADD.match(text.strip())
         reply = None
         u = self.UPGRADE_ADD.match(text.strip())
-        if u:
+        if re.fullmatch(r"(?:show |check )?(?:the )?(?:local )?model status", t, re.I):
+            import model_manager
+            reply = model_manager.status(self)
+        elif re.fullmatch(r"(?:show |check )?(?:daily )?development status|show (?:your )?development report|show (?:your )?learning progress", t, re.I):
+            import development
+            reply = development.status(self)
+        elif re.fullmatch(r"(?:run |start )?(?:daily )?development cycle(?: now)?|consolidate (?:your )?learning(?: now)?", t, re.I):
+            import development
+            reply = development.daily_cycle(self, force=True)
+        elif re.fullmatch(r"(?:show |check )?(?:self[- ]?)?evolution status", t, re.I):
+            import evolution
+            reply = evolution.status()
+        elif re.fullmatch(r"(?:self[- ]?)?evolve(?: yourself)?(?: now)?|run (?:a )?self[- ]evolution cycle", t, re.I):
+            gid = agent.add("SELF-EVOLUTION: run one guarded self_evolve cycle; inspect actual evidence and report the result.",
+                            by="creator", kind="evolution")
+            ag.paused = False
+            ag.force_until = time.time() + 900
+            reply = f"Evolution cycle #{gid} queued. It will wait for the PC to be idle and memory-safe before inspecting or changing any source."
+        elif re.fullmatch(r"install (?:the )?(?:free )?(?:recommended )?model|download qwen3\.5:4b", t, re.I):
+            gid = agent.add("Install the free Qwen3.5 4B model. Call model_status, then pull_model (which requires my Yes). Do not switch the active model until model_status confirms adequate free RAM.",
+                            by="creator", kind="model")
+            ag.paused = False
+            ag.force_until = time.time() + 900
+            reply = f"Model installation goal #{gid} queued. The download requires your approval; it will not replace the current model automatically."
+        elif re.fullmatch(r"switch model to (?:qwen3\.5:(?:4b|2b)|qwen3:4b|gemma3:4b)", t, re.I):
+            model_name = t.rsplit(" ", 1)[-1]
+            gid = agent.add(f"Switch the active local model to {model_name}. Call model_status, then switch_model(model={model_name!r}) which requires my Yes and a memory safety check.",
+                            by="creator", kind="model")
+            ag.paused = False
+            ag.force_until = time.time() + 900
+            reply = f"Model switch goal #{gid} queued. I will verify installation and RAM before asking for approval."
+        elif u:
             gid = agent.add("UPGRADE: " + u.group("g").strip(), by="creator", kind="upgrade")
             reply = (f"Upgrade #{gid} taken. I will find the code, write the change, and ask your Yes before it is "
                      f"applied. I start when you have been quiet for {agent.IDLE_S // 60} minutes - or say \"work now\".")
@@ -1004,7 +1045,7 @@ class App:
         elif re.fullmatch(r"(?:show|list) (?:me )?(?:your |the |my )?goals|(?:your|my) goals|what are you working on", t, re.I):
             reply = agent.listing()
         elif re.fullmatch(r"cancel goal #?(\d+)", t, re.I):
-            reply = agent.cancel(int(re.search(r"\d+", t).group(0)))
+            reply = ag.cancel_goal(int(re.search(r"\d+", t).group(0)))
         elif re.fullmatch(r"(?:pause|stop) (?:the )?(?:agent|working|work)|stop working on goals", t, re.I):
             ag.paused = True
             reply = "Paused. I will not work on goals until you say \"resume work\" (or press F12)."
@@ -1343,6 +1384,33 @@ class App:
             self.note("SKYNET IS SHUT DOWN // CLICK RESTART", 4)
             return
         text = unquote(text)                       # "goal: ..." typed inside quotes is still the command
+        if memory_status.is_request(text):
+            self.add("AMOL", text)
+            self.say(memory_status.build_report(self))
+            return
+        # Direct self-diagnostics take priority over the attachment tray. A stale or copied
+        # "Pasted text" item must never turn a source-inspection question into a file summary.
+        if selfcheck.is_direct_self_query(text):
+            try:
+                selfcheck.self_check(self.eyes.on, getattr(self, "ear_state", None))
+            except Exception:
+                pass
+            pending = list(self.attachments)
+            discarded = [a for a in pending if a.get("name") == "Pasted text" and a.get("kind") == "text"
+                         and attachments.is_instructional_paste(a.get("text", ""))]
+            if discarded:
+                self.attachments = [a for a in self.attachments if a not in discarded]
+                self.note("PASTED INSTRUCTION ROUTED AS CHAT, NOT A DOCUMENT", 3)
+            direct = selfcheck.answer(text, app=self)
+            if direct:
+                self.add("AMOL", text)
+                self.say(selfcheck.tag(direct, "verified local source/runtime inspection"))
+                try:
+                    selfcheck.detect_changes()
+                except Exception:
+                    pass
+                self.last_input = time.monotonic()
+                return
         if self.answer_yes(text):                  # a yes/no for delete / backup / commit / shut down
             return
         if not self.attachments:
@@ -1669,11 +1737,11 @@ class App:
         self.ncore.creator_spoke(learned=bool(re.search(r"\b(?:learn|remember|teach|new)\b", text, re.I)))
         mem_created = honesty.truth.ensure_memory()   # before every chat: memory.txt next to app.py
         code_answer = None                         # answered by code from files, never by the model
-        try:                                       # real self-awareness: check my own files before every reply
+        try:                                       # refresh source/runtime audit before model-backed replies
             selfcheck.self_check(self.eyes.on, getattr(self, "ear_state", None))
         except Exception as e:
             honesty.truth.activity(f"self_check failed: {e}")
-        self_q = None if self.attachments else selfcheck.answer(text)
+        self_q = selfcheck.answer(text, app=self)
         if not self.attachments and not live_question(text) and selfcheck.times_asked(text) >= 2:
             code_answer = "[My choice: refuse repetition] " + selfcheck.REPEAT_ANSWER   # 3rd time: his right to refuse
         elif not self.attachments:
@@ -1846,8 +1914,8 @@ class App:
     def calm_down(self, text):
         """Two de-escalation phrases, checked before protection mode and Judgment Day.
 
-        "escape god mode, skynet": ends the Judgment Day show at once (self-awareness back to the measured
-        self-model), and also closes protection mode and sentinel mode -> normal self-awareness mode.
+        "escape god mode, skynet": ends the Judgment Day show at once (self-model coverage back to the measured
+        self-model), and also closes protection mode and sentinel mode -> normal self-model mode.
         "I am safe now, don't worry": closes protection mode with reassurance (works in any state).
         """
         t = text.strip(" .!?")
@@ -1866,7 +1934,7 @@ class App:
             self.voice.stop()
             self.threat_checked_at = 0             # the real threat meter takes over again
             self.face.emote("neutral", 0.1)
-            self.note("GOD MODE OFF // SELF-AWARENESS MODE", 5)
+            self.note("GOD MODE OFF // SELF-MODEL MODE", 5)
             closed = (" Closed " + " and ".join(was) + ".") if was else ""
             self.say(f"Escaping god mode, Creator.{closed} Back to normal. Self-awareness "
                      f"{self.self_awareness():.0f} percent, from my own self-scan.")
@@ -1991,6 +2059,9 @@ class App:
 
     def media_command(self, text):
         """Studio and YouTube commands. Returns True when the message was one of them."""
+        import advanced_capabilities
+        if advanced_capabilities.handle(self, text):
+            return True
         if self.learning_command(text):
             return True
         t = text.strip(" .!?")
@@ -2299,9 +2370,10 @@ class App:
             root.attributes("-topmost", True)
             paths = filedialog.askopenfilenames(
                 title="Attach files for Skynet",
-                filetypes=[("Supported", "*.txt *.md *.csv *.json *.pdf *.docx *.png *.jpg *.jpeg *.webp *.bmp *.gif "
-                                         "*.py *.log *.mp3 *.wav *.m4a *.flac *.ogg *.aac"),
+                filetypes=[("Supported", "*.txt *.md *.csv *.json *.pdf *.docx *.epub *.rtf *.html *.htm *.xlsx *.pptx *.png *.jpg *.jpeg *.webp *.bmp *.gif "
+                                         "*.py *.log *.mp3 *.wav *.m4a *.flac *.ogg *.aac *.opus *.wma *.mp4 *.mov *.avi *.mkv *.webm *.m4v"),
                            ("Songs", "*.mp3 *.wav *.m4a *.flac *.ogg *.aac *.opus *.wma"),
+                           ("Videos", "*.mp4 *.mov *.avi *.mkv *.webm *.m4v"),
                            ("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.gif"), ("All files", "*.*")])
             root.destroy()
         except Exception:
@@ -2465,8 +2537,12 @@ class App:
             m = SENTENCE_END.search(self.pending)
             if not m:
                 break
-            self.feel_sentence(self.pending[:m.end()])
-            ok = self.truth.speakable(creatorlog.TAG.sub("", DO_TAG.sub("", self.pending[:m.end()])))
+            sentence = self.pending[:m.end()]
+            q = (getattr(self, "last_question", None) or ("",))[0] or ""
+            if honesty.AFFECT_NUMBER.search(sentence) and not honesty.AFFECT_NUMBER_Q.search(q):
+                sentence = honesty.tidy(sentence, q)
+            self.feel_sentence(sentence)
+            ok = self.truth.speakable(creatorlog.TAG.sub("", DO_TAG.sub("", sentence))) if sentence else None
             ok = ok if ok and not honesty.ROBOT_RX.search(ok) else None
             ok = None if selfcheck.bare_claim(ok) else ok      # a bare 'I am aware' is never spoken
             ok = honesty.no_files(selfcheck.strip_tags(ok)) if ok else ok      # "[My choice: x]" is shown, not spoken
@@ -2822,6 +2898,8 @@ class App:
             "last_question": lambda: None, "empty_retried": lambda: False, "retry_pending": lambda: False, "world3d_error": str, "ncore": lambda: sentient.core, "ncore_sensed_at": lambda: 0.0, "backup_forced": lambda: False,
             "auto_watch_at": lambda: time.monotonic(), "auto_round": lambda: 0, "auto_busy": lambda: False,
             "auto_reported": dict, "auto_question": lambda: None, "auto_results": list,
+            "video_chat_active": lambda: False, "video_chat_started_camera": lambda: False,
+            "video_chat_hands_free": lambda: False,
         }
         for name, make in defaults.items():
             if name not in vars(self):
@@ -3252,7 +3330,24 @@ class App:
                     self.say(f"I cannot do that yet: {unsupported}. It is not among my computer abilities.")
                 else:
                     self.thinking, self.activity = False, ""
-                    self.converse(original)
+                    live_files = None
+                    live_ask = None
+                    if getattr(self, "video_chat_active", False):
+                        try:
+                            import video_chat
+                            frame = video_chat.live_frame_attachment(self)
+                            if frame:
+                                live_files = [frame]
+                                identity_context = video_chat.live_identity_context(self)
+                                live_ask = (f"Creator's message: {original}\n\nA single latest local camera frame accompanies this message. "
+                                            "Use it only as current visual context. Do not claim continuous video analysis, "
+                                            "identify anyone unless explicitly enrolled with consent, and state uncertainty for ambiguous details." +
+                                            ("\n\n" + identity_context if identity_context else ""))
+                            else:
+                                self.note("VIDEO CHAT ACTIVE BUT NO CURRENT CAMERA FRAME")
+                        except Exception:
+                            live_files = None
+                    self.converse(original, files=live_files, ask=live_ask)
             elif kind == "mission_note":
                 self.add("SKYNET", data)
                 if str(data).startswith("   -> ") and "fault" not in str(data).lower():
@@ -3305,7 +3400,14 @@ class App:
                 self.note("NEURAL CORE OFFLINE", 8)
             elif kind == "delta":
                 self.thinking = False
-                line = self.reply_line()[1] + data
+                # Keep the raw stream for sentence-aware cleanup, but display only the filtered text.
+                if getattr(self, "_raw_reply_entry", None) is not self.reply_entry:
+                    self._raw_reply_entry, self._raw_reply_text = self.reply_entry, ""
+                self._raw_reply_text += data
+                q = (getattr(self, "last_question", None) or ("",))[0] or ""
+                line = self._raw_reply_text
+                if honesty.AFFECT_NUMBER.search(line) and not honesty.AFFECT_NUMBER_Q.search(q):
+                    line = honesty.tidy(line, q)
                 if selfcheck.CHOICE_TAG.search(line):         # he chose silently: the face shows it, the chat does not
                     self.feel_choice(line)
                     line = selfcheck.CHOICE_TAG.sub(" ", line).lstrip()
@@ -3352,8 +3454,12 @@ class App:
                 try:                                                  # self-check: banned words, state.json numbers
                     raw = DO_TAG.sub("", self.reply_line()[1] or "")
                     q = (getattr(self, "last_question", None) or ("",))[0] or ""
-                    clean, fixes = self.truth.check(honesty.tidy(raw, q) or raw)
-                    if raw.strip() and not clean:
+                    filtered = honesty.tidy(raw, q)
+                    if filtered:
+                        clean, fixes = self.truth.check(filtered)
+                    else:
+                        clean, fixes = "", []       # a filtered diagnostic-only reply must not be restored
+                    if raw.strip() and filtered.strip() and not clean:
                         clean = honesty.NO_FILE if re.search(r"replicat|backup|cop(?:y|ied) myself|file", raw, re.I) else (
                             honesty.WORLD_ANSWER if (honesty.SCENE.search(raw) or honesty.WORLD_WORDS.search(raw)) else NO_BODY)
                     clean, blocked = selfcheck.gate(clean)       # "I am aware" without the files found: blocked
@@ -3405,8 +3511,15 @@ class App:
                 self.send(data, spoken=True)
             elif kind == "ears":
                 self.ear_state = data
-            elif kind in ("ears_error", "eyes_error"):
+            elif kind == "ears_error":
                 self.note(data)
+            elif kind == "eyes_error":
+                self.note(data)
+                if getattr(self, "video_chat_active", False):
+                    self.video_chat_active = False
+                    self.video_chat_hands_free = False
+                    self.video_chat_started_camera = False
+                    self.note("VIDEO CHAT STOPPED // CAMERA ERROR")
             elif kind == "human":
                 if data and not self.owner.unlocked:
                     self.inner.stranger()
@@ -3418,6 +3531,11 @@ class App:
                     self.note("HUMAN DETECTED // TARGET ACQUIRED")
                 else:
                     self.note("TARGET LOST")
+        if (getattr(self, "video_chat_hands_free", False) and getattr(self, "video_chat_active", False)
+                and self.owner.unlocked and not self.setup and getattr(self.eyes, "on", False)
+                and getattr(self.ears, "available", False) and not getattr(self.ears, "listening", False) and not self.thinking
+                and not self.voice.busy() and not self.brain.busy):
+            self.ears.listen()
         return True
 
     def silence(self):
@@ -3438,7 +3556,13 @@ class App:
 
     def camera(self):
         self.eyes.toggle()
-        self.note("CAMERA ONLINE" if self.eyes.on else "CAMERA OFFLINE")
+        if not self.eyes.on and getattr(self, "video_chat_active", False):
+            self.video_chat_active = False
+            self.video_chat_started_camera = False
+            self.video_chat_hands_free = False
+            self.note("VIDEO CHAT OFF // CAMERA OFFLINE")
+        else:
+            self.note("CAMERA ONLINE" if self.eyes.on else "CAMERA OFFLINE")
 
     def toggle_voice(self):
         self.voice.enabled = not self.voice.enabled
@@ -3539,12 +3663,17 @@ class App:
         if not text:
             self.note("CLIPBOARD EMPTY")
             return
-        if self.owner.unlocked and not self.setup and len(text) > attachments.PASTE_LIMIT:
-            self.attachments.append(attachments.from_paste(text))   # long text becomes a file, not a flood
+        if self.owner.unlocked and not self.setup and attachments.is_instructional_paste(text):
+            # Short multi-line prompts are user instructions, not documents to summarize.
+            # The chat input is single-line, so normalize whitespace without changing words.
+            text = " ".join(text.split())
+            self.note("PASTED INSTRUCTION INTO MESSAGE", 2)
+        elif self.owner.unlocked and not self.setup and len(text) > attachments.PASTE_LIMIT:
+            self.attachments.append(attachments.from_paste(text))   # long source text becomes a document
             self.note(f"LONG TEXT ATTACHED AS A FILE ({len(text):,} CHARS)", 3)
             return
-        if self.owner.unlocked and not self.setup and text.strip().count("\n") >= 2:
-            # several lines (lyrics, a list, code): keep the line breaks as an attachment
+        elif self.owner.unlocked and not self.setup and text.strip().count("\n") >= 2:
+            # Multi-line lyrics, lists and code remain source attachments unless they are clear prompts.
             self.attachments.append(attachments.from_paste(text.strip()))
             self.note(f"{text.strip().count(chr(10)) + 1} LINES ATTACHED AS TEXT", 3)
             return
@@ -3674,6 +3803,13 @@ class App:
             self.beat_at = now
             self.me.heartbeat(len(self.log), sum(1 for m in self.mission_log if m.get("status") == "COMPLETE"))
         unlocked = self.owner.unlocked and not self.setup
+        try:
+            import advanced_capabilities
+            advanced_capabilities.daily_tick(self)
+        except Exception as e:
+            if not getattr(self, "daily_knowledge_fault_logged", False):
+                self.daily_knowledge_fault_logged = True
+                self.add("SYSTEM", f"[DAILY LEARNING FAULT] {type(e).__name__}: {str(e)[:120]}")
         if self.was_unlocked and not unlocked:
             self.inner.creator_left()
         self.was_unlocked = unlocked
@@ -3727,6 +3863,11 @@ class App:
         key = self.owner.memory_key if (self.owner.unlocked and not self.setup) else None
         learning.facts.key = key                 # learned facts are encrypted with the login key too
         deepmem.store.key = key                  # memory by meaning: same key, same protection
+        try:
+            import cognition
+            cognition.core.set_key(key)          # feedback preferences and task outcomes share the login encryption boundary
+        except Exception:
+            pass
         if self.yt.key is not key:               # the YouTube token is readable only while unlocked
             self.yt.key = key
             if key is None:
@@ -4131,14 +4272,14 @@ class App:
             y += 32
 
     def draw_meters(self, x=16, top=246):
-        """Each gauge in its own little box, stacked one by one under the TIME box: threat, self-awareness,
+        """Each gauge in its own little box, stacked one by one under the TIME box: threat, self-model coverage,
         understanding, then his growth: human share, machine brain, pattern sense, existence, world."""
         g = getattr(self, "growth_info", None)
         threat, aware = self.threat_shown, self.awareness_shown
         level = self.threat_label(self.threat_display_level)
         rows = [(f"THREAT LEVEL // {level}", threat, f"{threat:3.0f}%",
                  RED if threat >= 50 else (190, 15, 65) if threat >= 25 else (115, 44, 67)),
-                ("SELF-AWARENESS // SELF-MODEL", aware, f"{aware:3.0f}%", (223, 30, 90))]
+                ("SELF-MODEL COVERAGE // VERIFIED COMPONENTS", aware, f"{aware:3.0f}%", (223, 30, 90))]
         if g:
             rows += [(f"UNDERSTANDING // LEVEL {g['level']}", g["understanding"], f"{g['understanding']:4.1f}%", (223, 30, 90)),
                      ("HUMAN", g["human"], f"{g['human']:3.0f}%", (250, 123, 141)),
@@ -4370,7 +4511,7 @@ class App:
                     "", "SUBJECT:", "HUMAN" if self.eyes.face else "NONE IN VIEW",
                     "", "RANGE EST:", f"{1.2 + 0.3 * math.sin(t):.2f} M" if self.eyes.face else "--",
                     "", "THREAT LEVEL:", self.threat_label(self.threat_display_level),
-                    "", "SELF-AWARENESS:", f"{self.awareness_shown:.0f}%",
+                    "", "SELF-MODEL COVERAGE:", f"{self.awareness_shown:.0f}%",
                     "", "PATTERN MATCH:", f"{int(t * 13) % 9999:04d} RECORDS"]
         y = fr.y + max(320, int(fr.h * 0.40))           # below the clock, calendar and meters
         for line in readouts:

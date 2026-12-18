@@ -53,9 +53,12 @@ def _secret_name(path):
 # ---------------------------------------------------------------- 1. backup on this PC
 def backup_root(configured=""):
     if configured:
-        return configured
-    drive = os.path.splitdrive(HERE)[0]
-    return os.path.join(drive + os.sep if drive else os.path.dirname(HERE), "SkynetBackup", "snapshots")
+        return os.path.abspath(os.path.expandvars(os.path.expanduser(str(configured))))
+    # Windows drive roots are commonly not writable by standard users. Prefer the user's
+    # writable per-account data folder, then fall back to the home directory elsewhere.
+    base = (os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE")
+            or os.path.expanduser("~"))
+    return os.path.join(base, "SkynetBackup", "snapshots")
 
 
 def _files():
