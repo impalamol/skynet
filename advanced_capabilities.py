@@ -270,6 +270,25 @@ def daily_tick(app) -> None:
     import threading
     threading.Thread(target=work, name="skynet-daily-knowledge", daemon=True).start()
 
+
+def _research_lab_command(app, text: str) -> bool:
+    t = (text or '').strip().strip('.!? ')
+    if re.fullmatch(r'(?:research lab status|show research lab|research status)', t, re.I):
+        import research_lab
+        app.add('AMOL', text)
+        app.say(research_lab.status())
+        return True
+    m = re.fullmatch(r'(?:research topic|research autonomously|investigate)\s*[:,-]?\s*(.+)', t, re.I)
+    if m:
+        topic = re.sub(r'\s+', ' ', m.group(1)).strip()[:160]
+        app.add('AMOL', text)
+        _launch(app, f'Bounded public research: {topic}',
+                lambda: __import__('research_lab').run_research(topic), analyze=False,
+                prompt=('Report the research run exactly as returned. Distinguish indexed sources from verified claims. '
+                        'Do not state that model weights were trained or that an unverified source is true.'))
+        return True
+    return False
+
 def _feature_status_command(app, text: str) -> bool:
     t = (text or "").strip().strip(".!? ")
     if not re.fullmatch(r"(?:show )?(?:advanced )?capability status|show feature readiness|what features are installed", t, re.I):
@@ -317,6 +336,8 @@ def _avatar_style_command(app, text: str) -> bool:
 
 def handle(app, text: str) -> bool:
     """Return True when this text was handled as an advanced feature command."""
+    if _research_lab_command(app, text):
+        return True
     if _avatar_style_command(app, text):
         return True
     if _feature_status_command(app, text):
