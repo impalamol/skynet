@@ -249,7 +249,7 @@ class PipelineTests(Base):
         # query uses original words, not stemmed tokens
         self.assertIn("Bhadla", web.queries[1])
         self.assertIn("2,245", web.queries[1])
-        self.assertLessEqual(len(web.queries[1].split()), 6)
+        self.assertLessEqual(len(web.queries[1].split()), 4)
 
     def test_followup_finds_independent_source(self):
         web = FakeWeb(RESULTS[:1], followups=[RESULTS[2]])  # the official page appears only in the follow-up
@@ -292,6 +292,26 @@ class PipelineTests(Base):
         self.assertIn("3 discovered, 2 retrieved", report)
         self.assertIn("not retrieved in this run", report)
         self.assertNotIn("may be outdated", report)
+
+    def test_off_topic_followup_page_is_rejected_and_not_indexed(self):
+        pages = dict(PAGES)
+        pages["https://sql-guide.dev/cte"] = page("Recursive CTE guide", "A recursive common table expression returns "
+                                                  "each row of an employee hierarchy with its level number.")
+        web = FakeWeb(RESULTS[:1], followups=[{"title": "Recursive CTE guide", "url": "https://sql-guide.dev/cte"}])
+        before = knowledge_library.count_sources()
+        report = self.run_with(FakeNet(pages), web, topic="solar plant output megawatts")
+        self.assertIn("1 off-topic rejected", report)
+        run_id = research_store.recent_runs(1)[0]["id"]
+        stage = {s["url"]: (s["stage"], s["detail"]) for s in research_store.run_sources(run_id)}
+        self.assertEqual(stage["https://sql-guide.dev/cte"][0], "rejected")
+        self.assertIn("off-topic", stage["https://sql-guide.dev/cte"][1])
+        self.assertEqual(knowledge_library.count_sources(), before + 1)    # only the on-topic page was indexed
+
+    def test_followup_query_is_anchored_to_topic(self):
+        web = FakeWeb(RESULTS[:1], followups=[])
+        self.run_with(FakeNet(PAGES), web, topic="solar plant output megawatts")
+        self.assertTrue(web.queries[1].lower().startswith("solar plant"))
+        self.assertLessEqual(len(web.queries[1].split()), 4)
 
     def test_claim_kind_and_span_saved(self):
         self.run_with(FakeNet(PAGES), FakeWeb(RESULTS))

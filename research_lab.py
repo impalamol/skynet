@@ -294,7 +294,7 @@ def run_research(topic: str) -> str:
     def visit(results: list[dict], max_pages: int) -> dict:
         got = 0
         stats = {"considered": len(results), "invalid": 0, "already_seen": 0, "new_urls": 0, "retrieved": 0,
-                 "failed": 0, "duplicate_content": 0, "not_tried": 0}
+                 "failed": 0, "duplicate_content": 0, "not_tried": 0, "off_topic": 0}
         for item in results:
             if got >= max_pages:
                 stats["not_tried"] += 1
@@ -326,6 +326,14 @@ def run_research(topic: str) -> str:
                                    page["text"], page["injected"], modified=page["modified"],
                                    date_note=page["date_note"])
             store.set_stage(run_id, sid, "retrieved", "injection-like text removed" if page["injected"] else "")
+            match = verify.topic_match(f"{page['title']} {item.get('title', '')}\n{page['text']}", topic)
+            if not match["on_topic"]:            # e.g. SQL "recursive CTE" pages in a run about AI self-improvement
+                why = f"off-topic: {match['matched']}/{match['total']} topic words"
+                if match["missing_phrases"]:
+                    why += f"; missing {', '.join(match['missing_phrases'])}"
+                store.set_stage(run_id, sid, "rejected", why)
+                stats["off_topic"] += 1
+                continue
             dup = next((p for p in pages if p["sha"] == hash(page["text"])), None)
             if dup:
                 store.set_stage(run_id, sid, "rejected", f"identical content to source [{dup['n']}]")
@@ -382,7 +390,7 @@ def run_research(topic: str) -> str:
             if c["status"] != "UNVERIFIED" or c.get("kind") == "general":
                 continue
             _checkpoint(deadline)
-            entry = {"claim": c["text"][:90], "query": verify.followup_query(c["text"]), "ran": False,
+            entry = {"claim": c["text"][:90], "query": verify.followup_query(c["text"], topic=topic), "ran": False,
                      "results": 0, "origin_site_skipped": 0, "error": "", "retry_query": "", "retry_results": None}
             followup_log.append(entry)
             try:
@@ -395,7 +403,7 @@ def run_research(topic: str) -> str:
                 continue
             entry["results"] = len(more)
             if not more:                        # zero results: retry once with a shorter query
-                entry["retry_query"] = verify.followup_retry_query(c["text"])
+                entry["retry_query"] = verify.followup_retry_query(c["text"], topic=topic)
                 if entry["retry_query"] and entry["retry_query"] != entry["query"]:
                     _checkpoint(deadline)
                     try:
@@ -524,7 +532,8 @@ def _build_report(run_id: str, topic: str, status: str, stop_reason: str, failur
             lines.append(f"- query \"{f['query']}\": {f['results']} results; {f['origin_site_skipped']} from the claim's own "
                          f"site skipped; {f.get('already_seen', 0)} already seen; {f.get('new_urls', 0)} new URLs; "
                          f"{f.get('retrieved', 0)} retrieved; {f.get('failed', 0)} failed; "
-                         f"{f.get('duplicate_content', 0)} duplicate content; {f.get('not_tried', 0)} not tried (page limit); "
+                         f"{f.get('duplicate_content', 0)} duplicate content; {f.get('off_topic', 0)} off-topic rejected; "
+                         f"{f.get('not_tried', 0)} not tried (page limit); "
                          f"{f.get('new_independent_groups', 0)} new independent source groups.")
             if f.get("retry_query"):
                 r = f.get("retry_results")

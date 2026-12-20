@@ -249,6 +249,53 @@ def extract_claims(text: str, question: str, limit: int = 6) -> list[str]:
     return [c["text"] for c in extract_claim_details(text, question, limit)]
 
 
+# ----------------------------------------------------------------------------- topic relevance
+# Words that describe a query rather than its subject; they never decide whether a page is on topic.
+GENERIC_TOPIC = set("""current recent latest today now modern new system overview introduction guide information
+findings result performance update news state trend analysis review explained basic history future""".split())
+
+
+def _topic_words(question: str) -> tuple[list[str], list[str]]:
+    """(subject words in original spelling, hyphenated/quoted key phrases). A hyphenated term is one word."""
+    words, phrases = [], []
+    for q in re.findall(r"[\"\u201c]([^\"\u201d]{3,60})[\"\u201d]", question or ""):
+        phrases.append(q.strip())
+    for w in re.findall(r"[^\W_](?:[\w'-]*[^\W_])?", question or ""):
+        key = w.casefold()
+        stem = (tokens(w) or [key])[0] if "-" not in w else key
+        if key in STOP or stem in GENERIC_TOPIC or (len(key) < 2):
+            continue
+        if "-" in w:
+            phrases.append(w)
+        words.append(w)
+    return words, phrases
+
+
+def topic_match(text: str, question: str) -> dict:
+    """How well a page matches the research topic: subject-word coverage plus required key phrases."""
+    words, phrases = _topic_words(question)
+    page = (text or "").casefold()
+    page_tokens = set(tokens(text or ""))
+    core = []
+    for w in words:
+        core.extend(tokens(w) if "-" in w else (tokens(w) or [w.casefold()]))
+    core = list(dict.fromkeys(core))
+    matched = [t for t in core if t in page_tokens]
+    needed = 1 if len(core) <= 1 else -(-len(core) // 2)          # at least half, rounded up
+    missing = [p for p in phrases if p.casefold() not in page and p.casefold().replace("-", " ") not in page]
+    return {"matched": len(matched), "needed": needed, "total": len(core), "missing_phrases": missing,
+            "on_topic": len(matched) >= needed and not missing}
+
+
+def is_on_topic(text: str, question: str) -> bool:
+    return topic_match(text, question)["on_topic"]
+
+
+def _topic_anchors(topic: str, n: int = 2) -> list[str]:
+    words, _ = _topic_words(topic or "")
+    return words[:n]
+
+
 def _query_terms(claim: str) -> tuple[list[str], list[str]]:
     """(distinctive terms: named entities, acronyms, figures, years; other content words), original spelling, in order."""
     strong, other, seen = [], [], set()
@@ -264,17 +311,33 @@ def _query_terms(claim: str) -> tuple[list[str], list[str]]:
     return strong, other
 
 
-def followup_query(claim: str, max_words: int = 6) -> str:
-    """Short search query (search engines often return nothing for long ones): distinctive terms first."""
+def _merge_terms(*groups: list[str], limit: int) -> str:
+    out, seen = [], set()
+    for group in groups:
+        for w in group:
+            key = w.casefold()
+            parts = set(key.split("-"))
+            if key in seen or (parts and parts <= seen and "-" not in key):
+                continue
+            seen.add(key)
+            seen.update(parts)
+            out.append(w)
+            if len(out) >= limit:
+                return " ".join(out)
+    return " ".join(out)
+
+
+def followup_query(claim: str, max_words: int = 4, topic: str = "") -> str:
+    """Short search query (search engines often return nothing for long ones): the topic's first two subject
+    words (so short queries stay on topic), then the claim's distinctive terms, then other content words."""
     strong, other = _query_terms(claim)
-    return " ".join((strong + other)[:max_words])
+    return _merge_terms(_topic_anchors(topic), strong, other, limit=max_words)
 
 
-def followup_retry_query(claim: str) -> str:
+def followup_retry_query(claim: str, topic: str = "") -> str:
     """Shorter fallback used once when the first follow-up query returned zero results."""
     strong, other = _query_terms(claim)
-    terms = (strong[:3] + other[:1]) if strong else other[:3]
-    return " ".join(terms[:4])
+    return _merge_terms(_topic_anchors(topic), strong[:1] or other[:1], limit=3)
 
 
 # ----------------------------------------------------------------------------- comparison

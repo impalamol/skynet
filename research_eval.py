@@ -144,10 +144,10 @@ EXTRACT_REGRESSION = [
 # (claim, max words, words that must be in the query)
 FOLLOWUP_CASES = [
     ("In 2001, Eliezer Yudkowsky introduced the term \"seed AI\" to describe the possibility of a system designed "
-     "to achieve artificial superintelligence.", 6, ["Yudkowsky", "2001"]),
+     "to achieve artificial superintelligence.", 4, ["Yudkowsky", "2001"]),
     ("OpenAI has made building an automated AI researcher an explicit goal, and Anthropic identifies self-improving "
-     "AI as the industry\u2019s next milestone.", 6, ["OpenAI", "Anthropic"]),
-    ("The Bhadla solar plant produces 2,245 megawatts of power since 2020.", 6, ["Bhadla", "2,245"]),
+     "AI as the industry\u2019s next milestone.", 4, ["OpenAI", "Anthropic"]),
+    ("The Bhadla solar plant produces 2,245 megawatts of power since 2020.", 4, ["Bhadla", "2,245"]),
 ]
 
 # Differently worded statements: lexical matching must not claim agreement it cannot show.
@@ -158,6 +158,57 @@ PARAPHRASE_CASES = [
      "Since 2020, power output at the plant has been 2,245 megawatts.", "supports"),
     ("The plant produces 2,245 megawatts of power since 2020.",
      "Since 2020, power output at the plant has been 1,900 megawatts.", "contradicts"),
+]
+
+# Topic relevance (Phase 2A). Real pages from run research-1797738909354: the "RSI taxonomy" retry pulled SQL
+# recursive-CTE pages into a run about AI recursive self-improvement. (question, page title + opening text, relevant?)
+TOPIC_CASES = [
+    ("recursive self-improvement in current AI systems",
+     "Recursive Queries Using Common Table Expressions - SQL Server | Microsoft Learn. A common table expression (CTE) "
+     "provides the significant advantage of being able to reference itself, thereby creating a recursive CTE.", False),
+    ("recursive self-improvement in current AI systems",
+     "Employee Hierarchy (Recursive CTE): SQL Interview Question. Write a recursive query that returns every "
+     "employee with their level in the management hierarchy.", False),
+    ("recursive self-improvement in current AI systems",
+     "sql server - Retrieve specific level in recursive SQL query. I have a recursive SQL query and want rows at "
+     "level 3 only.", False),
+    ("recursive self-improvement in current AI systems",
+     "What Happens When AI Starts Building AI? Inside Recursive Self-Improvement. Anthropic and OpenAI say their "
+     "systems are starting to speed up AI research.", True),
+    ("recursive self-improvement in current AI systems",
+     "Why recursive self-improvement suddenly became a serious question | IBM. Companies now use AI to write much "
+     "of the code for the next generation of AI models.", True),
+    ("recursive self-improvement in current AI systems",
+     "[2607.07663] Recursive Self-Improvement in AI: From Bounded Self-Refinement to Autonomous Research Loops.", True),
+    ("solar plant output megawatts",
+     "Total solar eclipse 2027: where and when to watch. The moon will block the sun for six minutes.", False),
+    ("solar plant output megawatts",
+     "Bhadla Solar Park reaches 2,245 MW capacity, making it one of the largest solar plants in the world.", True),
+]
+
+# Topic-anchored follow-up queries: (topic, claim, words that must appear, max words)
+ANCHOR_CASES = [
+    ("recursive self-improvement in current AI systems",
+     "The company classifies the result as \u201cLevel 1\u201d recursive self-improvement under its own framework.",
+     ["recursive", "self-improvement"], 4),
+    ("recursive self-improvement in current AI systems",
+     "The taxonomy separates bounded self-refinement from open-ended RSI, which remains bounded by compute constraints.",
+     ["recursive", "self-improvement"], 4),
+    # Live run research-1797741866939: all three 6-word first queries returned 0 results; 3-4 word retries returned 6.
+    ("solar plant output megawatts", "The Bhadla plant produces 2,245 megawatts of power since 2020.",
+     ["solar", "Bhadla", "2,245"], 4),
+]
+
+# Held out for topic relevance (not used to tune).
+TOPIC_HOLDOUT = [
+    ("python asyncio event loop performance",
+     "Ball python care guide: feeding, humidity and enclosure size for pet snakes.", False),
+    ("python asyncio event loop performance",
+     "Speeding up the asyncio event loop: uvloop benchmarks for Python 3.12 servers.", True),
+    ("mars rover perseverance findings",
+     "Mars Inc. reports record chocolate sales in the holiday quarter.", False),
+    ("mars rover perseverance findings",
+     "NASA's Perseverance rover finds organic molecules in Jezero Crater rock samples.", True),
 ]
 
 # Held out: written after the classifier was tuned and NOT used to tune it. Misses here are recorded, not fixed
@@ -232,6 +283,30 @@ def evaluate() -> dict:
         if got != expected:
             fails.append(f"expected {expected}, got {got}: {b[:60]}")
     cats["paraphrase_honesty"] = {"passed": ok, "total": len(PARAPHRASE_CASES), "failures": fails}
+    fails, ok = [], 0
+    relevant = getattr(verify, "is_on_topic", None)
+    for q, page, expected in TOPIC_CASES:
+        got = relevant(page, q) if relevant else True          # before Phase 2A every page was accepted
+        ok += got == expected
+        if got != expected:
+            fails.append(("off-topic page accepted" if got else "on-topic page rejected") + f": {page[:60]}")
+    for topic, claim, words, limit in ANCHOR_CASES:
+        try:
+            q = verify.followup_query(claim, topic=topic)
+        except TypeError:
+            q = verify.followup_query(claim)
+        good = len(q.split()) <= limit and all(w in q for w in words)
+        ok += good
+        if not good:
+            fails.append(f"query {q!r} missing topic anchor {words}")
+    cats["topic_relevance"] = {"passed": ok, "total": len(TOPIC_CASES) + len(ANCHOR_CASES), "failures": fails}
+    fails, ok = [], 0
+    for q, page, expected in TOPIC_HOLDOUT:
+        got = relevant(page, q) if relevant else True
+        ok += got == expected
+        if got != expected:
+            fails.append(("off-topic accepted" if got else "on-topic rejected") + f": {page[:60]}")
+    cats["topic_holdout"] = {"passed": ok, "total": len(TOPIC_HOLDOUT), "failures": fails}
     fails, ok = [], 0
     for sentence, expected in KIND_HOLDOUT:
         got = classify(sentence) if classify else "factual"
