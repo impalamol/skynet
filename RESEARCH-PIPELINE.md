@@ -29,7 +29,10 @@ Chat wiring: `advanced_capabilities._research_lab_command` (reached through `app
    if absent — never guessed). `netguard.clean` removes instruction-like text; the report flags affected sources.
 5. Each source is tracked through stages: `discovered → retrieved → indexed → checked`, or `retrieval_failed` / `rejected`
    (e.g. identical content to another source), with the reason stored.
-6. Pages are indexed into the existing knowledge library (reference material only).
+6. Each retrieved page is checked against the topic: it must contain at least half of the topic's subject words
+   (generic words such as "current", "systems", "overview" are ignored) and every hyphenated or quoted key phrase
+   (e.g. "self-improvement"). Off-topic pages are recorded as `rejected` with the reason and are not indexed.
+   On-topic pages are indexed into the existing knowledge library (reference material only).
 7. Sentences relevant to the question are extracted and typed (max 4 per page, 8 per run):
    `factual` (entities, figures, dates, events — ranked first), `qualified` (hedged, forecast, estimate), `general`
    (definitions/generic statements — ranked last, no follow-up search), `opinion` (recommendations, rhetoric, framing,
@@ -39,8 +42,8 @@ Chat wiring: `advanced_capabilities._research_lab_command` (reached through `app
    words; figures compared with unit scaling — thousand/million/billion/crore/lakh, percentages kept separate, and a
    different figure only counts as a contradiction when both carry the same unit word (2.2 gigawatts vs 2,245 megawatts
    is partial support, not a conflict); explicit negation (not/never/denied/false…) flips agreement into contradiction; different years = different event).
-9. Non-general claims that only one source group makes get up to 3 follow-up searches (query built from the claim's
-   original words; origin site excluded; 2 pages each). Every follow-up is reported: query, whether it ran, results,
+9. Non-general claims that only one source group makes get up to 3 follow-up searches (query of at most 4 words:
+   the topic's first two subject words, then the claim's distinctive terms; retry with 3 words on zero results; origin site excluded; 2 pages each). Every follow-up is reported: query, whether it ran, results,
    own-site skips, already-seen, new URLs, retrieved, failed, duplicates, page-limit skips, new independent groups.
    Zero results is reported as zero results, not as "no sources exist".
 10. Statuses assigned, everything saved, deterministic report produced (no language model in the loop).
@@ -137,3 +140,13 @@ measures; nothing edits code, safeguards, network policy or credentials automati
   metadata saved by an earlier run. Retrieval counts and date/outdated checks now use this run's stage only; earlier
   metadata is not shown as if fetched now. Known: short queries can drift off-topic (e.g. "RSI taxonomy" returned
   SQL recursive-CTE pages); such pages cannot create corroboration but use part of the page budget. Tests: 42.
+- 2026-12-20 (Phase 2A, branch feature/research-topic-relevance) — Topic relevance. Cases added first from the real
+  off-topic pages of run research-1797738909354 (SQL recursive-CTE pages in an AI self-improvement run): 63/75 ->
+  72/75. Pages failing the topic check are rejected (not indexed, not used as evidence) and counted in the follow-up
+  diagnostics; follow-up and retry queries now start with the topic's first two subject words, so short queries stay
+  on topic. Topic held-out 4/4 — weaker evidence than the claim-type held-out set, because its sentences were seen
+  while choosing the generic-word list. Known: a page that uses the topic words in an unrelated sense can still pass;
+  a relevant page using only synonyms (e.g. "MW" for megawatts) can be rejected. Tests: 44.
+- 2026-12-20 (Phase 2A, live run research-1797741866939) — All three 6-word first follow-up queries returned 0 results
+  while every 3–4 word retry returned 6. First queries are now at most 4 words (topic anchors + distinctive claim
+  terms) and the zero-result retry at most 3. Benchmark limits tightened first (69/75), then fixed (72/75).
