@@ -270,6 +270,72 @@ def daily_tick(app) -> None:
     import threading
     threading.Thread(target=work, name="skynet-daily-knowledge", daemon=True).start()
 
+
+RESEARCH_ID = r"(research-\d{10,16})"
+
+
+def _research_lab_command(app, text: str) -> bool:
+    """Research lab chat commands. Long work runs in the existing background-action runner; errors surface
+    there as 'Execution fault: ...' instead of being hidden."""
+    t = (text or '').strip().strip('.!? ')
+    import research_lab
+    if re.fullmatch(r'(?:research lab status|show research lab|research status)', t, re.I):
+        app.add('AMOL', text)
+        app.say(research_lab.status())
+        return True
+    if re.fullmatch(r'(?:show )?research history|list research(?: runs)?', t, re.I):
+        app.add('AMOL', text)
+        app.say(research_lab.history())
+        return True
+    m = re.fullmatch(r'(?:show|open) research(?: run| report)?\s+' + RESEARCH_ID, t, re.I)
+    if m:
+        app.add('AMOL', text)
+        app.say(research_lab.show(m.group(1)))
+        return True
+    m = re.fullmatch(r'(?:search research|research search|find research)\s*[:,-]?\s*(.+)', t, re.I)
+    if m:
+        app.add('AMOL', text)
+        app.say(research_lab.search_records(m.group(1)[:120]))
+        return True
+    if re.fullmatch(r'(?:cancel|stop|abort) research(?: run)?', t, re.I):
+        app.add('AMOL', text)
+        app.say(research_lab.cancel())
+        return True
+    m = re.fullmatch(r'(confirm )?(?:delete|forget) research(?: run)?\s+' + RESEARCH_ID, t, re.I)
+    if m:
+        app.add('AMOL', text)
+        if m.group(1):
+            app.say(research_lab.delete(m.group(2)))
+        else:
+            app.say(f"This permanently deletes run {m.group(2)} and any claims/sources only it used. "
+                    f"Say 'confirm delete research {m.group(2)}' to proceed.")
+        return True
+    if re.fullmatch(r'(?:research eval|evaluate research|research self[- ]?check)', t, re.I):
+        app.add('AMOL', text)
+        import research_eval
+        app.say(research_eval.run_and_record('chat command'))
+        return True
+    if re.fullmatch(r'revalidate research|recheck (?:stale )?research', t, re.I):
+        app.add('AMOL', text)
+        if research_lab.is_busy():
+            app.say('A research run is already in progress. Say "cancel research" to stop it.')
+            return True
+        _launch(app, 'Revalidating the oldest stale research claims', research_lab.revalidate, analyze=False)
+        return True
+    m = re.fullmatch(r'(?:research topic|research autonomously|investigate)\s*[:,-]?\s*(.+)', t, re.I)
+    if m:
+        topic = re.sub(r'\s+', ' ', m.group(1)).strip()[:160]
+        app.add('AMOL', text)
+        if research_lab.is_busy():
+            app.say('A research run is already in progress. Say "cancel research" to stop it, or "research status".')
+            return True
+        _launch(app, f'Bounded public research with claim verification: {topic}',
+                lambda: research_lab.run_research(topic), analyze=False,
+                prompt=('Report the research run exactly as returned. Distinguish indexed sources from verified claims. '
+                        'Do not state that model weights were trained or that an unverified source is true.'))
+        return True
+    return False
+
 def _feature_status_command(app, text: str) -> bool:
     t = (text or "").strip().strip(".!? ")
     if not re.fullmatch(r"(?:show )?(?:advanced )?capability status|show feature readiness|what features are installed", t, re.I):
@@ -317,6 +383,8 @@ def _avatar_style_command(app, text: str) -> bool:
 
 def handle(app, text: str) -> bool:
     """Return True when this text was handled as an advanced feature command."""
+    if _research_lab_command(app, text):
+        return True
     if _avatar_style_command(app, text):
         return True
     if _feature_status_command(app, text):
