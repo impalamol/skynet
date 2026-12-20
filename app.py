@@ -4851,19 +4851,24 @@ class App:
         body = f"PID {f.get('pid')}  {f.get('process_memory', '')}  {f.get('source_lines')} LINES  {f.get('host')}"
         self.screen.blit(self.small.render(body[:60], True, DIM), (area.x, y))
 
-    def draw_chat_panel(self, r):
-        self.copy_buttons = []                       # rebuilt every frame: only what is on screen is clickable
-        width = r.w - 82                             # 20px padding plus 10px clear of buttons and scrollbar
+    def chat_entry_rows(self, entry, width):
+        """Wrapped display rows of one chat line. Cached per line (keyed by the line object, its text, its time label
+        and the panel width), so a long chat is not re-wrapped word by word on every frame — only a line whose text
+        changed (e.g. the answer being streamed) or a width change is wrapped again."""
+        who, text = entry
+        when = self.stamp_text(entry) if who in ("AMOL", "SKYNET") else ""
+        cache = vars(self).setdefault("_chat_row_cache", {})
+        key = (who, text, when, width)
+        hit = cache.get(id(entry))
+        if hit is not None and hit[0] is entry and hit[1] == key:
+            return hit[2]
         rows = []
-        for entry in self.log:
-            who, text = entry
-            if who == "THOUGHT":                      # private reflection: dim, italic-like, no speaker line
-                for line in self.wrap("// " + text, self.font, width):
-                    rows.append((line, (205, 125, 145), self.pick(line)))
-                rows.append(("", TEXT, self.small))
-                continue
+        if who == "THOUGHT":                          # private reflection: dim, italic-like, no speaker line
+            for line in self.wrap("// " + text, self.font, width):
+                rows.append((line, (205, 125, 145), self.pick(line)))
+            rows.append(("", TEXT, self.small))
+        else:
             # speaker line carries the time it was said (questions and answers only)
-            when = self.stamp_text(entry) if who in ("AMOL", "SKYNET") else ""
             copyable = entry if who in ("AMOL", "SKYNET") and (text or "").strip() else None
             rows.append((who + ">", RED if who == "SKYNET" else HUMAN, self.small, when, copyable))
             if who == "SKYNET" and "LIMITATION:" in (text or ""):
@@ -4876,6 +4881,19 @@ class App:
                 for line in self.wrap(text or "...", self.font, width):
                     rows.append((line, TEXT if who == "SKYNET" else HUMAN, self.pick(line)))
             rows.append(("", TEXT, self.small))
+        if len(cache) > 2 * len(self.log) + 200:      # forget lines that have left the chat
+            alive = {id(e) for e in self.log}
+            for k in [k for k in cache if k not in alive]:
+                del cache[k]
+        cache[id(entry)] = (entry, key, rows)
+        return rows
+
+    def draw_chat_panel(self, r):
+        self.copy_buttons = []                       # rebuilt every frame: only what is on screen is clickable
+        width = r.w - 82                             # 20px padding plus 10px clear of buttons and scrollbar
+        rows = []
+        for entry in self.log:
+            rows.extend(self.chat_entry_rows(entry, width))
         lh = 22
         visible = max(0, (r.h - 122) // lh)
         self.scroll = min(self.scroll, max(0, len(rows) - visible))
